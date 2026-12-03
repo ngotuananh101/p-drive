@@ -1,0 +1,87 @@
+<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+
+# pDrive
+
+pDrive uses the official [Laravel for Go](https://laravel.com/go/docs/installation) starter with Inertia, React, TypeScript, Tailwind CSS, and Vite Plus.
+
+## Local development
+
+Install Go 1.27 or later, a Node.js version supported by the project (22.18+, 24.11+, or 26+ within the ranges declared in `package.json`), PostgreSQL, and the [Laravel CLI](https://laravel.com/go/docs/installation#installing-the-laravel-cli).
+
+If you do not already have a local environment file, run `cp .env.example .env` and then `laravel key:generate`. Set `DATABASE_URL` in `.env` to your PostgreSQL connection, then run:
+
+```sh
+npm ci
+laravel migrate
+laravel dev
+```
+
+Open <http://127.0.0.1:8000>. Run `go test ./...` and `npm run types:check` to check the starter.
+
+## Single-owner authentication
+
+pDrive does not support signup or passwords. After reviewing any existing users in a database carried over from the starter, migrate and provision the owner once:
+
+```sh
+laravel migrate
+laravel owner:create --name 'Owner' --email 'owner@example.com'
+```
+
+With no Laravel CLI, use `go run . migrate` and `go run . owner:create ...`. An existing sole user is retained as the owner; the migration fails rather than deleting data if more than one user exists.
+
+- **Email OTP:** set a real mailer (e.g. `MAIL_MAILER=resend`, `RESEND_API_KEY` and a verified `MAIL_FROM_ADDRESS`). The log mailer is deliberately blocked for OTP outside tests. Codes last five minutes, are tied to the browser session, and are single-use with up to five attempts and one send per minute for the owner.
+- **Authenticator:** enroll after signing in, then confirm the displayed secret with a TOTP code. Once active, TOTP is required after email OTP or Google, never accepted on its own. Before enabling TOTP, retain access to the authenticator or register a passkey on a backup device; recovery and factor removal are not exposed by this version.
+- **Google:** configure all `GOOGLE_*` settings and register two redirect URIs in Google Cloud: `/auth/google/callback` and `/auth/settings/google/callback` (using the app's full origin). Link Google while authenticated; it must return a verified email matching the owner, and subsequent logins must match the linked Google subject. Google does not provision accounts.
+- **Passkey:** set `PASSKEY_RP_ID` to the RP domain and `PASSKEY_ORIGINS` to the comma-separated allowed browser origin(s), e.g. `https://drive.example.com`. Use HTTPS outside loopback development. An enrolled passkey with user verification can sign in on its own.
+
+Use HTTPS and secure session cookies in deployment, a server-side session driver (e.g. `database`), and a shared cache store for rate limiting. Preserve the app encryption key when deploying; it also protects the enrolled TOTP secret. By default Laravel creates numbered databases for development tests. If `DATABASE_URL` already points to a dedicated test database, run `PDRIVE_USE_CONFIGURED_TEST_DB=1 go test ./...` to use it directly. This applies pending migrations to that database and rolls back each test’s data changes. Do not use this flag against a production database or a database containing an existing owner.
+
+### Auth JSON endpoints
+
+The routes use session cookies and Laravel's web CSRF middleware. First call `GET /auth/session`, keep the cookies, and echo the current `XSRF-TOKEN` cookie in `X-XSRF-TOKEN` on mutations. Send `Accept: application/json`. For security setup, sign in within the last ten minutes.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /auth/session` | Get current owner or `null` and enabled provider configuration. |
+| `POST /auth/email/request` | Send `{"email":"…"}`; valid requests get a generic `202`. |
+| `POST /auth/email/verify` | Submit `{"code":"123456"}`. |
+| `POST /auth/totp/verify` | Submit `{"code":"123456"}` after a `202 totp_required` response. |
+| `POST /auth/google/start` | Returns `url` for browser navigation; Google returns to the login callback. |
+| `POST /auth/passkey/start`, `POST /auth/passkey/finish` | Get WebAuthn `publicKey` options; submit the serialized browser assertion as JSON. |
+| `POST /auth/settings/totp/start`, `POST /auth/settings/totp/confirm` | Get `secret` and `uri`; confirm with `{"code":"123456"}`. |
+| `POST /auth/settings/google/start` | Returns `url` for browser navigation; Google returns to the linking callback. |
+| `POST /auth/settings/passkey/start`, `POST /auth/settings/passkey/finish?label=…` | Get registration options; submit the serialized browser credential as JSON. |
+| `DELETE /auth/session` | Log out. |
+
+## About Laravel
+
+Laravel for Go is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
+
+- [Simple, fast routing engine](https://laravel.com/go/docs/routing).
+- Expressive [request validation](https://laravel.com/go/docs/validation).
+- Multiple back-ends for [session](https://laravel.com/go/docs/session) and [cache](https://laravel.com/go/docs/cache) storage.
+- Expressive, intuitive [database ORM](https://laravel.com/go/docs/models).
+- Database agnostic [schema migrations](https://laravel.com/go/docs/migrations).
+- [Robust background job processing](https://laravel.com/go/docs/queues).
+- [Concurrent task management](https://laravel.com/go/docs/tasks).
+- [Durable, fault-tolerant workflows](https://laravel.com/go/docs/workflows).
+- [Real-time event broadcasting](https://laravel.com/go/docs/broadcasting).
+- Modern full-stack frontend integration with [Inertia](https://laravel.com/go/docs/inertia).
+
+Laravel is accessible, powerful, and provides tools required for large, robust applications.
+
+## Learning Laravel
+
+Laravel for Go has extensive and thorough [documentation](https://laravel.com/go/docs), making it a breeze to get started with the framework. If you're new to Laravel for Go, start with the [installation guide](https://laravel.com/go/docs/installation).
+
+## Code of Conduct
+
+In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+
+## Security Vulnerabilities
+
+If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+
+## License
+
+Laravel for Go is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
