@@ -15,6 +15,7 @@ import (
 	"app/database/seeders"
 	"app/jobs"
 	"app/listeners"
+	"app/mails"
 	"app/models"
 	"app/resources"
 	"app/routes"
@@ -49,7 +50,12 @@ func Options() laravel.Options {
 		Listeners: listeners.All,
 		Jobs:      jobs.All,
 
-		Register: services.Register,
+		Register: func(app *laravel.Registrar) error {
+			if err := mails.RegisterSMTP(app); err != nil {
+				return err
+			}
+			return services.Register(app)
+		},
 	}
 }
 

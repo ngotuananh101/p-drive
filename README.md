@@ -36,6 +36,23 @@ With no Laravel CLI, use `go run . migrate` and `go run . owner:create ...`. An 
 
 Use HTTPS and secure session cookies in deployment, a server-side session driver (e.g. `database`), and a shared cache store for rate limiting. Preserve the app encryption key when deploying; it also protects the enrolled TOTP secret. By default Laravel creates numbered databases for development tests. If `DATABASE_URL` already points to a dedicated test database, run `PDRIVE_USE_CONFIGURED_TEST_DB=1 go test ./...` to use it directly. This applies pending migrations to that database and rolls back each test’s data changes. Do not use this flag against a production database or a database containing an existing owner.
 
+### SMTP for email OTP
+
+To use Gmail as the sender, configure these variables in your local environment file:
+
+```dotenv
+MAIL_MAILER=smtp
+MAIL_HOST=smtp.gmail.com
+MAIL_PORT=587
+MAIL_ENCRYPTION=starttls
+MAIL_USERNAME=your-sender@gmail.com
+MAIL_PASSWORD="your-app-password"
+MAIL_FROM_ADDRESS=your-sender@gmail.com
+MAIL_FROM_NAME=pDrive
+```
+
+Use a Google App Password (requires 2-Step Verification and an eligible account), not your normal Google password. The sender can differ from the owner's login email. For implicit TLS, set `MAIL_PORT=465` and `MAIL_ENCRYPTION=tls`. The transport verifies the SMTP server certificate and never falls back to plaintext. It uses SMTP AUTH PLAIN over TLS when credentials are supplied; omit both credentials only for an authorized relay. Restart pDrive after changing its environment.
+
 ### Auth JSON endpoints
 
 The routes use session cookies and Laravel's web CSRF middleware. First call `GET /auth/session`, keep the cookies, and echo the current `XSRF-TOKEN` cookie in `X-XSRF-TOKEN` on mutations. Send `Accept: application/json`. For security setup, sign in within the last ten minutes.
