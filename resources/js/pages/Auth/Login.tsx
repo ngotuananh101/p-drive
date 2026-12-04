@@ -1,10 +1,11 @@
 import { Head } from '@inertiajs/react';
-import { Button, Form, Input, Label, TextField } from '@heroui/react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { Button, FieldError, Form, Input, Label, TextField, toast } from '@heroui/react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
+import { getPreferredLanguage } from '../../i18n';
 import { AuthLayout } from '../../layouts/AuthLayout';
 
 type Stage = 'email' | 'code' | 'totp';
-type Language = 'vi' | 'en';
 interface Props {
     googleEnabled: boolean;
     passkeyEnabled: boolean;
@@ -12,56 +13,7 @@ interface Props {
     googleError: boolean;
 }
 
-const copy = {
-    vi: {
-        account: 'Tài khoản pDrive',
-        title: 'Đăng nhập',
-        email: 'Địa chỉ email',
-        send: 'Gửi mã đăng nhập',
-        intro: 'Nhập email để nhận mã đăng nhập dùng một lần, hoặc sử dụng passkey.',
-        codeTitle: 'Nhập mã đăng nhập',
-        codeIntro: 'Nếu email hợp lệ, bạn sẽ nhận được mã 6 số. Hãy kiểm tra cả thư mục Spam.',
-        totpTitle: 'Xác minh hai bước',
-        totpIntro: 'Nhập mã 6 số từ ứng dụng Authenticator của bạn.',
-        code: 'Mã 6 số',
-        verify: 'Xác minh',
-        back: 'Quay lại đăng nhập',
-        or: 'hoặc',
-        passkey: 'Đăng nhập bằng passkey',
-        google: 'Đăng nhập bằng Google',
-        unavailable: 'Passkey chưa được cấu hình hoặc trình duyệt không hỗ trợ.',
-        invalid: 'Mã không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.',
-        rate: 'Bạn thao tác quá nhanh. Vui lòng thử lại sau.',
-        failed: 'Không thể đăng nhập lúc này. Vui lòng thử lại.',
-        googleFailed: 'Không thể đăng nhập bằng Google.',
-        expired: 'Phiên đã hết hạn. Hãy tải lại trang và thử lại.',
-    },
-    en: {
-        account: 'pDrive account',
-        title: 'Sign in',
-        email: 'Email address',
-        send: 'Send sign-in code',
-        intro: 'Enter your email to receive a one-time sign-in code, or use a passkey.',
-        codeTitle: 'Enter your sign-in code',
-        codeIntro: 'If the email is eligible, you will receive a 6-digit code. Check the spam folder too.',
-        totpTitle: 'Two-step verification',
-        totpIntro: 'Enter the 6-digit code from your authenticator app.',
-        code: '6-digit code',
-        verify: 'Verify',
-        back: 'Back to sign in',
-        or: 'or',
-        passkey: 'Sign in with a passkey',
-        google: 'Sign in with Google',
-        unavailable: 'Passkeys are not configured or are unsupported by this browser.',
-        invalid: 'The code is invalid or expired. Please try again.',
-        rate: 'Too many requests. Please try again later.',
-        failed: 'Unable to sign in right now. Please try again.',
-        googleFailed: 'Unable to sign in with Google.',
-        expired: 'Your session expired. Reload the page and try again.',
-    },
-};
-
-type ErrorKey = 'failed' | 'invalid' | 'rate' | 'expired' | 'googleFailed' | 'unavailable';
+type ErrorKey = 'failed' | 'invalid' | 'rate' | 'expired' | 'googleFailed' | 'invalidEmail' | 'invalidCode';
 
 const focusOutline =
     'focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus focus-visible:outline-solid';
@@ -71,23 +23,31 @@ const actionClass = `min-h-12.5 gap-2 rounded-auth text-[13px] font-bold ${focus
 const providerActionClass = `${actionClass} border border-auth-border bg-auth-bg text-auth-text enabled:hover:bg-auth-panel disabled:opacity-67`;
 
 export default function Login(props: Props) {
-    return <AuthLayout>{(language) => <SignIn {...props} language={language} />}</AuthLayout>;
+    return (
+        <AuthLayout>
+            <SignIn {...props} />
+        </AuthLayout>
+    );
 }
 
-function SignIn({
-    googleEnabled,
-    passkeyEnabled,
-    stage: initialStage,
-    googleError,
-    language,
-}: Props & { language: Language }) {
-    const t = copy[language];
+function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleError }: Props) {
+    const { t, i18n } = useTranslation();
     const [stage, setStage] = useState<Stage>(initialStage);
     const [email, setEmail] = useState('');
     const [code, setCode] = useState('');
     const [busy, setBusy] = useState('');
-    const [error, setError] = useState<ErrorKey | null>(googleError ? 'googleFailed' : null);
-    const title = stage === 'email' ? t.title : stage === 'code' ? t.codeTitle : t.totpTitle;
+    const [fieldError, setFieldError] = useState<'invalidEmail' | 'invalidCode' | null>(null);
+    const shownGoogleError = useRef(false);
+    useEffect(() => {
+        if (!googleError) {
+            shownGoogleError.current = false;
+        } else if (!shownGoogleError.current) {
+            shownGoogleError.current = true;
+            toast.danger(i18n.getFixedT(getPreferredLanguage())('login.googleFailed'));
+        }
+    }, [googleError, i18n]);
+    const title =
+        stage === 'email' ? t('common.signIn') : stage === 'code' ? t('login.codeTitle') : t('login.totpTitle');
     const [passkeySupported, setPasskeySupported] = useState(false);
     useEffect(() => {
         setPasskeySupported(
@@ -102,13 +62,16 @@ function SignIn({
     async function run(action: string, work: () => Promise<void>) {
         if (busy) return;
         setBusy(action);
-        setError(null);
+        setFieldError(null);
         try {
             await work();
         } catch (failure) {
-            if (failure instanceof AuthError) setError(failure.key);
-            else if (!(failure instanceof DOMException && ['AbortError', 'NotAllowedError'].includes(failure.name)))
-                setError('failed');
+            if (failure instanceof AuthError) {
+                if (failure.key === 'invalidEmail' || failure.key === 'invalidCode') setFieldError(failure.key);
+                else toast.danger(i18n.t(`login.${failure.key}`));
+            } else if (!(failure instanceof DOMException && ['AbortError', 'NotAllowedError'].includes(failure.name))) {
+                toast.danger(t('login.failed'));
+            }
         } finally {
             setBusy('');
         }
@@ -119,6 +82,7 @@ function SignIn({
         void run('form', async () => {
             if (stage === 'email') {
                 await authRequest('/auth/email/request', { email: email.trim() });
+                toast.info(t('login.emailRequested'));
                 setStage('code');
                 return;
             }
@@ -162,15 +126,30 @@ function SignIn({
         <section className="w-full text-auth-text" aria-labelledby="auth-login-title">
             <Head title={title} />
             <header className="mb-6.5">
-                <p className="mb-2.25 text-[11px] font-[750] tracking-widest text-auth-accent uppercase">{t.account}</p>
+                <p className="mb-2.25 text-[11px] font-[750] tracking-widest text-auth-accent uppercase">
+                    {t('login.account')}
+                </p>
                 <h1 id="auth-login-title" className="mb-2 text-3xl leading-[1.23] font-[750] tracking-[-0.035em]">
                     {title}
                 </h1>
                 <p className="text-sm leading-[1.6] text-auth-muted">
-                    {stage === 'email' ? t.intro : stage === 'code' ? t.codeIntro : t.totpIntro}
+                    {stage === 'email'
+                        ? t('login.intro')
+                        : stage === 'code'
+                          ? t('login.codeIntro')
+                          : t('login.totpIntro')}
                 </p>
             </header>
-            <Form className="grid gap-4" validationBehavior="native" onSubmit={submit}>
+            <Form
+                className="grid gap-4"
+                validationBehavior="native"
+                onSubmit={submit}
+                onInvalid={(event) => {
+                    event.preventDefault();
+                    setFieldError(stage === 'email' ? 'invalidEmail' : 'invalidCode');
+                    if (event.target instanceof HTMLInputElement) event.target.focus();
+                }}
+            >
                 {stage === 'email' ? (
                     <TextField
                         key="email"
@@ -179,9 +158,13 @@ function SignIn({
                         type="email"
                         isRequired
                         value={email}
-                        onChange={setEmail}
+                        isInvalid={fieldError === 'invalidEmail' || undefined}
+                        onChange={(value) => {
+                            setEmail(value);
+                            setFieldError(null);
+                        }}
                     >
-                        <Label className={labelClass}>{t.email}</Label>
+                        <Label className={labelClass}>{t('login.email')}</Label>
                         <Input
                             fullWidth
                             className={inputClass}
@@ -189,6 +172,7 @@ function SignIn({
                             placeholder="ban@example.com"
                             maxLength={254}
                         />
+                        <FieldError className="text-[13px] text-auth-accent">{t('login.invalidEmail')}</FieldError>
                     </TextField>
                 ) : (
                     <TextField
@@ -197,9 +181,13 @@ function SignIn({
                         name="code"
                         isRequired
                         value={code}
-                        onChange={(v) => setCode(v.replace(/[^0-9]/g, '').slice(0, 6))}
+                        isInvalid={fieldError === 'invalidCode' || undefined}
+                        onChange={(value) => {
+                            setCode(value.replace(/[^0-9]/g, '').slice(0, 6));
+                            setFieldError(null);
+                        }}
                     >
-                        <Label className={labelClass}>{t.code}</Label>
+                        <Label className={labelClass}>{t('login.code')}</Label>
                         <Input
                             fullWidth
                             className={`${inputClass} tracking-[0.35em] tabular-nums`}
@@ -210,12 +198,8 @@ function SignIn({
                             placeholder="000000"
                             maxLength={6}
                         />
+                        <FieldError className="text-[13px] text-auth-accent">{t('login.invalidCode')}</FieldError>
                     </TextField>
-                )}
-                {error && (
-                    <p className="text-[13px] text-auth-accent" role="alert">
-                        {t[error]}
-                    </p>
                 )}
                 <Button
                     type="submit"
@@ -224,13 +208,13 @@ function SignIn({
                     isPending={busy === 'form'}
                     isDisabled={!!busy && busy !== 'form'}
                 >
-                    {stage === 'email' ? t.send : t.verify} <Icon name="arrow" />
+                    {stage === 'email' ? t('login.send') : t('login.verify')} <Icon name="arrow" />
                 </Button>
             </Form>
             {stage === 'email' ? (
                 <>
                     <div className="mt-4.25 mb-5 flex items-center gap-3 text-[13px] text-auth-muted before:h-px before:flex-1 before:bg-auth-divider after:h-px after:flex-1 after:bg-auth-divider">
-                        {t.or}
+                        {t('login.or')}
                     </div>
                     <div className="grid gap-4">
                         <Button
@@ -243,11 +227,11 @@ function SignIn({
                             isDisabled={!passkeyReady || (!!busy && busy !== 'passkey')}
                             aria-describedby={!passkeyReady ? 'passkey-unavailable' : undefined}
                         >
-                            <Icon name="fingerprint" /> {t.passkey}
+                            <Icon name="fingerprint" /> {t('login.passkey')}
                         </Button>
                         {!passkeyReady && (
                             <p id="passkey-unavailable" className="sr-only">
-                                {t.unavailable}
+                                {t('login.unavailable')}
                             </p>
                         )}
                         {googleEnabled && (
@@ -283,7 +267,7 @@ function SignIn({
                                         d="M24 48c6.48 0 11.93-2.13 15.91-5.8l-7.73-6c-2.15 1.45-4.92 2.3-8.18 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48Z"
                                     />
                                 </svg>
-                                {t.google}
+                                {t('login.google')}
                             </Button>
                         )}
                     </div>
@@ -298,10 +282,10 @@ function SignIn({
                     onPress={() => {
                         setStage('email');
                         setCode('');
-                        setError(null);
+                        setFieldError(null);
                     }}
                 >
-                    {t.back}
+                    {t('login.back')}
                 </Button>
             )}
         </section>
@@ -336,7 +320,13 @@ async function authRequest<T = unknown>(path: string, body?: unknown): Promise<T
     if (!response.ok) {
         if (response.status === 419) throw new AuthError('expired');
         if (response.status === 429) throw new AuthError('rate');
-        if (response.status === 401 || response.status === 422) throw new AuthError('invalid');
+        if (response.status === 422) {
+            if (path === '/auth/email/request') throw new AuthError('invalidEmail');
+            if (path === '/auth/email/verify' || path === '/auth/totp/verify') throw new AuthError('invalidCode');
+        }
+        if (response.status === 401 && (path === '/auth/email/verify' || path === '/auth/totp/verify')) {
+            throw new AuthError('invalid');
+        }
         throw new AuthError('failed');
     }
     return (await response.json()) as T;

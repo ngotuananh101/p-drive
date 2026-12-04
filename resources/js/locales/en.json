@@ -1,0 +1,50 @@
+{
+    "common": {
+        "signIn": "Sign in",
+        "openApp": "Open pDrive",
+        "light": "Switch to light mode",
+        "dark": "Switch to dark mode",
+        "switchLanguage": "Chuyển sang tiếng Việt"
+    },
+    "landing": {
+        "titleLine1": "Every cloud.",
+        "titleLine2": "One workspace.",
+        "intro": "Connect your cloud storage and find everything more easily."
+    },
+    "auth": {
+        "tagline": "Centralized, simple, convenient.",
+        "preview": "Preview",
+        "kicker": "Your cloud workspace"
+    },
+    "home": {
+        "title": "Home",
+        "heading": "Welcome to pDrive",
+        "intro": "You are signed in. Your workspace will be available here soon.",
+        "back": "Back to the landing page"
+    },
+    "login": {
+        "account": "pDrive account",
+        "email": "Email address",
+        "send": "Send sign-in code",
+        "intro": "Enter your email to receive a one-time sign-in code, or use a passkey.",
+        "codeTitle": "Enter your sign-in code",
+        "codeIntro": "If the email is eligible, you will receive a 6-digit code. Check the spam folder too.",
+        "totpTitle": "Two-step verification",
+        "totpIntro": "Enter the 6-digit code from your authenticator app.",
+        "code": "6-digit code",
+        "verify": "Verify",
+        "back": "Back to sign in",
+        "or": "or",
+        "passkey": "Sign in with a passkey",
+        "google": "Sign in with Google",
+        "unavailable": "Passkeys are not configured or are unsupported by this browser.",
+        "invalidEmail": "Enter a valid email address.",
+        "invalidCode": "Enter all 6 digits.",
+        "emailRequested": "If the email is eligible, a sign-in code will be sent.",
+        "invalid": "The code is invalid or expired. Please try again.",
+        "rate": "Too many requests. Please try again later.",
+        "failed": "Unable to sign in right now. Please try again.",
+        "googleFailed": "Unable to sign in with Google.",
+        "expired": "Your session expired. Reload the page and try again."
+    }
+}

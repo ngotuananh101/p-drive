@@ -1,0 +1,50 @@
+{
+    "common": {
+        "signIn": "Đăng nhập",
+        "openApp": "Vào pDrive",
+        "light": "Bật chế độ sáng",
+        "dark": "Bật chế độ tối",
+        "switchLanguage": "Switch to English"
+    },
+    "landing": {
+        "titleLine1": "Mọi cloud.",
+        "titleLine2": "Một nơi duy nhất.",
+        "intro": "Kết nối không gian lưu trữ của bạn và tìm thấy mọi thứ dễ dàng hơn."
+    },
+    "auth": {
+        "tagline": "Tập trung, đơn giản, thuận tiện.",
+        "preview": "Bản thử nghiệm",
+        "kicker": "Không gian cloud của bạn"
+    },
+    "home": {
+        "title": "Trang chủ",
+        "heading": "Chào mừng đến với pDrive",
+        "intro": "Bạn đã đăng nhập. Không gian làm việc sẽ sớm có mặt tại đây.",
+        "back": "Về trang giới thiệu"
+    },
+    "login": {
+        "account": "Tài khoản pDrive",
+        "email": "Địa chỉ email",
+        "send": "Gửi mã đăng nhập",
+        "intro": "Nhập email để nhận mã đăng nhập dùng một lần, hoặc sử dụng passkey.",
+        "codeTitle": "Nhập mã đăng nhập",
+        "codeIntro": "Nếu email hợp lệ, bạn sẽ nhận được mã 6 số. Hãy kiểm tra cả thư mục Spam.",
+        "totpTitle": "Xác minh hai bước",
+        "totpIntro": "Nhập mã 6 số từ ứng dụng Authenticator của bạn.",
+        "code": "Mã 6 số",
+        "verify": "Xác minh",
+        "back": "Quay lại đăng nhập",
+        "or": "hoặc",
+        "passkey": "Đăng nhập bằng passkey",
+        "google": "Đăng nhập bằng Google",
+        "unavailable": "Passkey chưa được cấu hình hoặc trình duyệt không hỗ trợ.",
+        "invalidEmail": "Vui lòng nhập địa chỉ email hợp lệ.",
+        "invalidCode": "Vui lòng nhập đủ 6 chữ số.",
+        "emailRequested": "Nếu email hợp lệ, mã đăng nhập sẽ được gửi.",
+        "invalid": "Mã không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.",
+        "rate": "Bạn thao tác quá nhanh. Vui lòng thử lại sau.",
+        "failed": "Không thể đăng nhập lúc này. Vui lòng thử lại.",
+        "googleFailed": "Không thể đăng nhập bằng Google.",
+        "expired": "Phiên đã hết hạn. Hãy tải lại trang và thử lại."
+    }
+}

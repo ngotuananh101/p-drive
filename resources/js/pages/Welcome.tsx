@@ -2,6 +2,8 @@ import { Head, Link as InertiaLink } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
 import sky from '../../images/sky.webp';
+import { LanguageToggle } from '../components/LanguageToggle';
+import { useAppLanguage } from '../i18n';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useTheme } from '../hooks/useTheme';
 
@@ -11,6 +13,7 @@ interface Props {
 
 export default function Welcome({ signedIn }: Props) {
     const { theme, toggleTheme } = useTheme();
+    const { language, t, toggleLanguage } = useAppLanguage();
 
     return (
         <>
@@ -18,13 +21,20 @@ export default function Welcome({ signedIn }: Props) {
             <main
                 data-auth-theme={theme}
                 data-theme={theme}
+                lang={language}
                 className="relative isolate grid min-h-svh place-items-center overflow-hidden bg-auth-bg px-6 py-24 text-auth-text"
             >
                 <Terrain />
                 <div className="absolute top-6 right-6 z-20 flex items-center gap-2">
+                    <LanguageToggle
+                        language={language}
+                        label={t('common.switchLanguage')}
+                        onPress={toggleLanguage}
+                        className="h-10 rounded-full border border-auth-border bg-auth-surface px-3 text-auth-text data-[hovered]:bg-auth-accent-soft focus-visible:outline-auth-focus"
+                    />
                     <ThemeToggle
                         dark={theme === 'dark'}
-                        label={theme === 'dark' ? 'Bật chế độ sáng' : 'Bật chế độ tối'}
+                        label={t(theme === 'dark' ? 'common.light' : 'common.dark')}
                         onPress={toggleTheme}
                         className="size-10 rounded-full border border-auth-border bg-auth-surface text-auth-text data-[hovered]:bg-auth-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus"
                     />
@@ -32,7 +42,7 @@ export default function Welcome({ signedIn }: Props) {
                         href={signedIn ? '/home' : '/login'}
                         className="button button--primary rounded-full bg-auth-accent px-5 text-auth-on-accent hover:bg-auth-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus"
                     >
-                        {signedIn ? 'Vào pDrive' : 'Đăng nhập'}
+                        {t(signedIn ? 'common.openApp' : 'common.signIn')}
                     </InertiaLink>
                 </div>
                 <div className="relative z-10 flex max-w-3xl flex-col items-center gap-5 text-center">
@@ -40,12 +50,12 @@ export default function Welcome({ signedIn }: Props) {
                         pDrive
                     </p>
                     <h1 className="font-serif text-5xl leading-[0.97] tracking-tight text-auth-text sm:text-7xl lg:text-8xl">
-                        Mọi cloud.
+                        {t('landing.titleLine1')}
                         <br />
-                        Một nơi duy nhất.
+                        {t('landing.titleLine2')}
                     </h1>
                     <p className="max-w-md text-balance text-base leading-relaxed font-medium text-auth-text sm:text-lg">
-                        Kết nối không gian lưu trữ của bạn và tìm thấy mọi thứ dễ dàng hơn.
+                        {t('landing.intro')}
                     </p>
                 </div>
             </main>
