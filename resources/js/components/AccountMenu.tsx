@@ -82,7 +82,7 @@ export function AccountMenu({ name, theme, onLogout, loggingOut }: Props) {
                     placement="bottom end"
                     data-theme={theme}
                     data-auth-theme={theme}
-                    className="w-56 rounded-auth border border-auth-divider bg-auth-surface text-auth-text"
+                    className="w-56 rounded-workspace-panel border border-auth-divider bg-auth-surface text-auth-text"
                 >
                     <p
                         className="truncate border-b border-auth-divider px-3 py-2 text-sm font-semibold"
@@ -91,7 +91,7 @@ export function AccountMenu({ name, theme, onLogout, loggingOut }: Props) {
                         {savedName}
                     </p>
                     <Dropdown.Menu aria-label={t('profile.menu')}>
-                        <Dropdown.Item id="profile" onAction={edit} className="rounded-md">
+                        <Dropdown.Item id="profile" onAction={edit} className="rounded-workspace-inset">
                             <WorkspaceIcon name="settings" /> {t('profile.edit')}
                         </Dropdown.Item>
                         <Dropdown.Item
@@ -99,7 +99,7 @@ export function AccountMenu({ name, theme, onLogout, loggingOut }: Props) {
                             variant="danger"
                             isDisabled={loggingOut}
                             onAction={onLogout}
-                            className="rounded-md"
+                            className="rounded-workspace-inset"
                         >
                             <WorkspaceIcon name="logout" /> {t('workspace.logout')}
                         </Dropdown.Item>

@@ -2,6 +2,24 @@
 
 This is a full-stack Laravel for Go application with an Inertia + React + TypeScript + Tailwind frontend.
 
+## Mandatory approval and scope policy
+
+- Act only within the scope explicitly authorized by the user. Approval of a goal does not authorize all methods for achieving it.
+- Before invoking any tool or command that could change a database, download external files, install dependencies, or otherwise act outside the approved scope, state the proposed action, its target, and its expected effects. Wait for explicit user approval before proceeding. Tool availability or sandbox permissions alone are not user approval.
+- Apply the same rules to scripts, automated tests, background jobs, and delegated agents. If approval is missing or denied, do not proceed or use another method to produce the same effect.
+
+## Mandatory Superpowers workflow
+
+- Always use the applicable Superpowers skills for project work. For feature changes, get design and plan approval before implementation; use test-driven development, independent review, and verification before reporting completion.
+- Use the subagent-driven workflow for implementation. Prefer `ponta/code` with `medium` reasoning; use `high` for difficult tasks and fall back to `medium` if unsupported.
+- Keep Superpowers design and plan documents local under the ignored `docs/` directory; do not force-add them. The approval, scope, and database policies still apply to every workflow step and every subagent.
+
+## Mandatory database policy
+
+- Never create, provision, start, or use a separate database, instance, or cluster for this project, including temporary, disposable, isolated, embedded, containerized, or test databases. Do not run automatic test setup that creates or clones a database (including via Laravel's database refresh helpers).
+- Use only pDrive's existing configured database. Obtain explicit approval before applying migrations or running any test or command that writes to it. Once approved, verify the command targets the existing database and will not create another one.
+- If a check cannot run within these constraints, skip it and report why. Do not work around the policy by using a different database.
+
 ## Project Layout
 
 - `bootstrap/app.go` — Application options (`bootstrap.Options()`), routes, middleware, database drivers, migrations, seeders, commands, schedule, listeners, jobs, and services.

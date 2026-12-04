@@ -1,0 +1,31 @@
+package routes
+
+import (
+	"go.laravel.com/auth"
+	"go.laravel.com/middleware"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+
+	"app/handlers/cloudfiles"
+)
+
+func cloudRoutes(route *routing.Router) {
+	clouds := route.JSON().Middleware(auth.Authenticate{}, middleware.CacheHeaders{NoStore: true})
+	clouds.Get("/clouds", cloudfiles.Index).Name("clouds.index")
+	clouds.Post("/clouds/s3", cloudfiles.ConnectS3).Name("clouds.s3.connect")
+	clouds.Post("/clouds/{connection}/browse", cloudfiles.BrowseS3).Name("clouds.s3.browse")
+	clouds.Get("/clouds/{connection}/items", cloudfiles.IndexItems).Name("clouds.items.index")
+	clouds.Get("/clouds/{connection}/items/{item}/download", cloudfiles.Download).Name("clouds.items.download")
+	clouds.Get("/clouds/{connection}/items/{item}/preview", cloudfiles.Preview).Name("clouds.items.preview")
+	clouds.Post("/clouds/{connection}/items/upload", cloudfiles.Upload).Limits(web.Limits{Uploads: 16 << 20}).Name("clouds.items.upload")
+	clouds.Post("/clouds/{connection}/items/folders", cloudfiles.CreateFolder).Name("clouds.items.folders")
+	clouds.Patch("/clouds/{connection}/items/{item}/name", cloudfiles.Rename).Name("clouds.items.name")
+	clouds.Patch("/clouds/{connection}/items/{item}/parent", cloudfiles.Move).Name("clouds.items.parent")
+	clouds.Post("/clouds/{connection}/items/{item}/trash", cloudfiles.TrashFile).Name("clouds.items.trash")
+	clouds.Delete("/clouds/{connection}/items/{item}", cloudfiles.PermanentlyDeleteFile).Name("clouds.items.destroy")
+	clouds.Get("/clouds/{connection}/trash", cloudfiles.ListTrash).Name("clouds.trash.index")
+	clouds.Post("/clouds/{connection}/trash/{item}/restore", cloudfiles.RestoreTrash).Name("clouds.trash.restore")
+	clouds.Post("/clouds/{connection}/folders/{item}/operations", cloudfiles.QueueFolderOperation).Name("clouds.folders.operations")
+	clouds.Get("/clouds/{connection}/folder-operations", cloudfiles.FolderOperationStatus).Name("clouds.folder-operations.index")
+	clouds.Post("/clouds/{connection}/trash/{item}/restore-tree", cloudfiles.QueueFolderRestore).Name("clouds.trash.restore-tree")
+}

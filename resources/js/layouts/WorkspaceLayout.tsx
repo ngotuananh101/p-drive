@@ -1,49 +1,43 @@
-import { Button, Chip, Drawer, Label, ProgressBar, Toast } from '@heroui/react';
+import { Button, Drawer, Toast } from '@heroui/react';
 import { type ReactNode, useEffect, useState } from 'react';
 
 import { AccountMenu } from '../components/AccountMenu';
 import { LanguageToggle } from '../components/LanguageToggle';
 import { ThemeToggle } from '../components/ThemeToggle';
-import { ProviderIcon, type SampleCloud, WorkspaceIcon, providerNames } from '../components/workspace';
-import { useTheme } from '../hooks/useTheme';
+import { ProviderIcon, type CloudConnection, WorkspaceIcon, providerNames } from '../components/workspace';
+import type { useTheme } from '../hooks/useTheme';
 import { useAppLanguage } from '../i18n';
 
-interface WorkspaceLayoutProps {
+interface WorkspaceLayoutProps extends ReturnType<typeof useTheme> {
     children: ReactNode;
     owner: { name: string };
-    clouds: readonly SampleCloud[];
-    used: number;
-    capacity: number;
+    clouds: readonly CloudConnection[];
+    selectedCloud: CloudConnection | null;
+    onSelectCloud: (id: number | null) => void;
     onLogout: () => void;
     loggingOut: boolean;
 }
 
-interface SidebarProps extends Pick<WorkspaceLayoutProps, 'clouds' | 'used' | 'capacity'> {
+interface SidebarProps extends Pick<WorkspaceLayoutProps, 'clouds' | 'selectedCloud' | 'onSelectCloud'> {
     t: ReturnType<typeof useAppLanguage>['t'];
-    language: ReturnType<typeof useAppLanguage>['language'];
     onNavigate?: () => void;
     closeControl?: ReactNode;
 }
 
-const navigation = [
-    { key: 'workspace.overview', icon: 'grid', href: '#workspace-overview', current: true },
-    { key: 'workspace.myFiles', icon: 'folder', href: '#workspace-recent', current: false },
-    { key: 'workspace.cloudAccounts', icon: 'cloud', href: '#workspace-clouds', current: false },
-] as const;
-
 const focusClasses =
     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus focus-visible:outline-solid';
 const iconButtonClasses =
-    'h-9 w-auto min-w-9 cursor-pointer gap-1.5 rounded-lg px-2 text-xs font-bold text-auth-muted hover:bg-auth-accent-soft hover:text-auth-text focus-visible:ring-0 focus-visible:ring-offset-0 ' +
+    'h-9 w-auto min-w-9 cursor-pointer gap-1.5 rounded-auth px-2 text-xs font-bold text-auth-muted hover:bg-auth-accent-soft hover:text-auth-text focus-visible:ring-0 focus-visible:ring-offset-0 ' +
     focusClasses;
-const navRowClasses = 'flex min-h-[43px] w-full items-center justify-start gap-3 rounded-lg px-3 text-sm font-semibold';
+const navRowClasses =
+    'flex min-h-[43px] w-full items-center justify-start gap-3 rounded-auth px-3 text-sm font-semibold';
 
 function Wordmark({ compact = false }: { compact?: boolean }) {
     return (
         <span className="flex items-center gap-2.5 text-[22px] font-bold tracking-[-0.035em]">
             <span
                 className={
-                    'size-8 shrink-0 place-items-center rounded-[9px] bg-auth-brand text-white ' +
+                    'size-8 shrink-0 place-items-center rounded-auth bg-auth-brand text-white ' +
                     (compact ? 'hidden min-[360px]:grid' : 'grid')
                 }
             >
@@ -54,10 +48,11 @@ function Wordmark({ compact = false }: { compact?: boolean }) {
     );
 }
 
-function WorkspaceSidebar({ clouds, used, capacity, t, language, onNavigate, closeControl }: SidebarProps) {
-    const usage = capacity > 0 ? Math.min(100, Math.max(0, (used / capacity) * 100)) : 0;
-    const percent = new Intl.NumberFormat(language, { style: 'percent' }).format(usage / 100);
-    const number = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
+function WorkspaceSidebar({ clouds, selectedCloud, onSelectCloud, t, onNavigate, closeControl }: SidebarProps) {
+    function selectConnection(id: number | null) {
+        onSelectCloud(id);
+        onNavigate?.();
+    }
 
     return (
         <div className="flex h-full min-h-0 flex-col">
@@ -66,116 +61,84 @@ function WorkspaceSidebar({ clouds, used, capacity, t, language, onNavigate, clo
                 {closeControl}
             </div>
 
-            <div className="flex min-h-0 grow touch-pan-y flex-col overflow-y-auto overscroll-contain px-4">
-                <nav aria-label={t('workspace.navHeading')} className="pt-7">
-                    <p className="px-2.5 pb-2.5 text-[10px] font-bold tracking-[0.1em] text-auth-muted uppercase">
-                        {t('workspace.navHeading')}
-                    </p>
-                    <ul className="flex flex-col gap-[3px]">
-                        {navigation.map(({ key, icon, href, current }) => (
-                            <li key={key}>
-                                <a
-                                    href={href}
-                                    aria-current={current ? 'page' : undefined}
-                                    onClick={onNavigate}
-                                    className={
-                                        navRowClasses +
-                                        ' ' +
-                                        focusClasses +
-                                        (current
-                                            ? ' bg-auth-accent-soft text-auth-accent'
-                                            : ' text-auth-muted hover:bg-auth-accent-soft hover:text-auth-text')
-                                    }
-                                >
-                                    <WorkspaceIcon name={icon} className="size-[19px] shrink-0" />
-                                    {t(key)}
-                                </a>
-                            </li>
-                        ))}
-                    </ul>
-                </nav>
+            <nav
+                aria-label={t('workspace.navHeading')}
+                className="min-h-0 grow touch-pan-y overflow-y-auto overscroll-contain px-4 pt-7 pb-6"
+            >
+                <p className="px-2.5 pb-2.5 text-[10px] font-bold tracking-[0.1em] text-auth-muted uppercase">
+                    {t('workspace.navHeading')}
+                </p>
+                <Button
+                    type="button"
+                    variant="ghost"
+                    aria-current={selectedCloud ? undefined : 'page'}
+                    onPress={() => selectConnection(null)}
+                    className={navClasses(!selectedCloud)}
+                >
+                    <WorkspaceIcon name="grid" className="size-[19px] shrink-0" />
+                    {t('workspace.overview')}
+                </Button>
 
-                <section className="mt-8 pb-6" aria-label={t('workspace.connectedClouds')}>
-                    <div className="flex items-center justify-between gap-1 px-2.5">
-                        <h2 className="text-[10px] font-bold tracking-[0.1em] text-auth-muted uppercase">
-                            {t('workspace.connectedClouds')}
-                        </h2>
-                        <a
-                            href="#workspace-clouds"
-                            onClick={onNavigate}
-                            className={
-                                'rounded-sm py-1 text-[11px] font-semibold text-auth-muted hover:text-auth-accent ' +
-                                focusClasses
-                            }
-                        >
-                            {t('workspace.manage')}
-                        </a>
-                    </div>
-                    <ul aria-label={t('workspace.sampleData')} className="mt-2 flex flex-col">
-                        {clouds.map((cloud) => (
-                            <li key={cloud.id} className="flex min-h-[54px] items-center gap-2.5 px-2">
-                                <span className="shrink-0">
-                                    <ProviderIcon provider={cloud.provider} size={31} />
-                                </span>
-                                <div className="min-w-0">
-                                    <p className="truncate text-xs leading-5 font-bold">
-                                        {providerNames[cloud.provider]}
-                                    </p>
-                                    <p
-                                        title={cloud.account}
-                                        className="truncate text-[11px] leading-[17px] text-auth-muted"
+                <section className="mt-8" aria-label={t('workspace.connectedClouds')}>
+                    <h2 className="px-2.5 text-[10px] font-bold tracking-[0.1em] text-auth-muted uppercase">
+                        {t('workspace.connectedClouds')}
+                    </h2>
+                    <ul className="mt-2 flex flex-col">
+                        {clouds.map((cloud) => {
+                            const current = selectedCloud?.id === cloud.id;
+                            return (
+                                <li key={cloud.id}>
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        aria-current={current ? 'page' : undefined}
+                                        onPress={() => selectConnection(cloud.id)}
+                                        className={navClasses(current) + ' h-auto min-h-[54px] gap-2.5 px-2 text-left'}
                                     >
-                                        {cloud.account}
-                                    </p>
-                                </div>
-                            </li>
-                        ))}
+                                        <ProviderIcon provider={cloud.provider} size={31} />
+                                        <span className="grid min-w-0">
+                                            <span
+                                                title={cloud.display_name}
+                                                className="truncate text-xs leading-5 font-bold"
+                                            >
+                                                {cloud.display_name}
+                                            </span>
+                                            <span className="truncate text-[11px] leading-[17px] font-normal text-auth-muted">
+                                                {providerNames[cloud.provider]}
+                                            </span>
+                                        </span>
+                                    </Button>
+                                </li>
+                            );
+                        })}
                     </ul>
-                    <p className="mt-2 px-2.5 text-[10px] font-semibold text-auth-muted">{t('workspace.sampleData')}</p>
                 </section>
-
-                <div className="mt-auto pt-4">
-                    <div className="px-2.5 pb-5">
-                        <ProgressBar value={usage} aria-valuetext={percent} className="gap-y-3">
-                            <Label className="flex items-center gap-2 text-sm font-bold text-auth-text">
-                                <WorkspaceIcon name="drive" className="size-4" />
-                                {t('workspace.storage')}
-                            </Label>
-                            <ProgressBar.Output className="self-center text-[11px] font-normal text-auth-muted">
-                                {percent}
-                            </ProgressBar.Output>
-                            <ProgressBar.Track className="h-1.5 rounded-full bg-auth-divider">
-                                <ProgressBar.Fill className="rounded-full bg-auth-brand" />
-                            </ProgressBar.Track>
-                        </ProgressBar>
-                        <p className="mt-2 text-[11px] text-auth-muted">
-                            {t('workspace.storageAmount', {
-                                used: number.format(used),
-                                capacity: number.format(capacity),
-                            })}
-                        </p>
-                    </div>
-                    <div className="border-t border-auth-divider py-2">
-                        <Button
-                            type="button"
-                            variant="ghost"
-                            isDisabled
-                            aria-label={t('workspace.settings') + ' — ' + t('workspace.unavailable')}
-                            className={navRowClasses + ' text-auth-muted data-[disabled]:opacity-70'}
-                        >
-                            <WorkspaceIcon name="settings" className="size-[19px] shrink-0" />
-                            {t('workspace.settings')}
-                        </Button>
-                    </div>
-                </div>
-            </div>
+            </nav>
         </div>
     );
 }
 
-export function WorkspaceLayout({ children, owner, onLogout, loggingOut, ...sidebar }: WorkspaceLayoutProps) {
+function navClasses(current: boolean) {
+    return (
+        navRowClasses +
+        ' ' +
+        focusClasses +
+        (current
+            ? ' bg-auth-accent-soft text-auth-accent'
+            : ' text-auth-muted hover:bg-auth-accent-soft hover:text-auth-text')
+    );
+}
+
+export function WorkspaceLayout({
+    children,
+    owner,
+    onLogout,
+    loggingOut,
+    theme,
+    toggleTheme,
+    ...sidebar
+}: WorkspaceLayoutProps) {
     const { language, t, toggleLanguage } = useAppLanguage();
-    const { theme, toggleTheme } = useTheme();
     const [navigationOpen, setNavigationOpen] = useState(false);
 
     useEffect(() => {
@@ -195,10 +158,10 @@ export function WorkspaceLayout({ children, owner, onLogout, loggingOut, ...side
             className="grid min-h-svh grid-cols-[minmax(0,1fr)] bg-workspace-canvas text-auth-text lg:grid-cols-[254px_minmax(0,1fr)]"
         >
             <aside className="sticky top-0 hidden h-svh self-start overflow-hidden border-r border-auth-divider bg-auth-bg lg:block">
-                <WorkspaceSidebar {...sidebar} t={t} language={language} />
+                <WorkspaceSidebar {...sidebar} t={t} />
             </aside>
 
-            <div className="min-w-0">
+            <div className="flex min-w-0 flex-col">
                 <header className="flex min-h-[70px] items-center justify-between gap-2 border-b border-auth-divider bg-auth-bg px-4 sm:px-6 xl:px-[38px]">
                     <div className="flex min-w-0 items-center gap-1.5 lg:hidden">
                         <Drawer isOpen={navigationOpen} onOpenChange={setNavigationOpen}>
@@ -221,7 +184,6 @@ export function WorkspaceLayout({ children, owner, onLogout, loggingOut, ...side
                                         <WorkspaceSidebar
                                             {...sidebar}
                                             t={t}
-                                            language={language}
                                             onNavigate={() => setNavigationOpen(false)}
                                             closeControl={
                                                 <Drawer.CloseTrigger
@@ -239,17 +201,15 @@ export function WorkspaceLayout({ children, owner, onLogout, loggingOut, ...side
                         <Wordmark compact />
                     </div>
 
-                    <div className="hidden items-center gap-3.5 text-sm lg:flex">
+                    <div className="hidden min-w-0 items-center gap-3.5 text-sm lg:flex">
                         <span className="text-auth-muted">pDrive</span>
-                        <WorkspaceIcon name="chevron" className="size-3.5 text-auth-muted" />
-                        <span className="text-[13px] font-bold">{t('workspace.overview')}</span>
+                        <WorkspaceIcon name="chevron" className="size-3.5 shrink-0 text-auth-muted" />
+                        <span className="truncate text-[13px] font-bold">
+                            {sidebar.selectedCloud?.display_name ?? t('workspace.overview')}
+                        </span>
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
-                        <Chip className="flex h-auto items-center gap-1 rounded-md bg-auth-badge-bg px-1.5 py-1.5 text-[9px] font-bold tracking-[0.055em] whitespace-nowrap text-auth-badge-text uppercase sm:px-2 sm:text-[10px]">
-                            <span aria-hidden="true" className="size-1 rounded-full bg-current" />
-                            {t('workspace.sampleData')}
-                        </Chip>
                         <ThemeToggle
                             dark={theme === 'dark'}
                             label={t(theme === 'light' ? 'common.dark' : 'common.light')}
@@ -270,7 +230,7 @@ export function WorkspaceLayout({ children, owner, onLogout, loggingOut, ...side
                 </header>
 
                 <Toast.Provider placement="top" />
-                <main id="workspace-overview" className="min-w-0 px-4 sm:px-6 xl:px-[38px]">
+                <main id="workspace-overview" className="flex min-w-0 flex-1 flex-col px-4 sm:px-6 xl:px-[38px]">
                     {children}
                 </main>
             </div>

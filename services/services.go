@@ -5,11 +5,13 @@ import (
 
 	laravel "go.laravel.com"
 
+	"app/services/cloudstorage"
 	"app/services/passwordless"
 )
 
 type Services struct {
-	Passwordless *passwordless.Service
+	Passwordless     *passwordless.Service
+	CloudCredentials *cloudstorage.CredentialCipher
 }
 
 func Register(app *laravel.Registrar) error {
@@ -26,7 +28,14 @@ func Register(app *laravel.Registrar) error {
 	if err != nil {
 		return err
 	}
-	app.Services(&Services{Passwordless: factors})
+	var cloudCredentials *cloudstorage.CredentialCipher
+	if key := app.Config().App.Key; key != "" {
+		cloudCredentials, err = cloudstorage.NewCredentialCipher(key)
+		if err != nil {
+			return err
+		}
+	}
+	app.Services(&Services{Passwordless: factors, CloudCredentials: cloudCredentials})
 	return nil
 }
 

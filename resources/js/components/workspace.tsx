@@ -4,22 +4,21 @@ import dropboxIcon from '../../images/providers/dropbox.svg';
 import googleDriveIcon from '../../images/providers/google-drive.svg';
 import oneDriveIcon from '../../images/providers/onedrive.svg';
 
-export type SampleCloud = {
-    id: string;
-    provider: 'google' | 'onedrive' | 'dropbox' | 's3';
-    account: string;
-    used: number;
-    capacity: number;
+export type CloudProvider = 'google' | 'onedrive' | 'dropbox' | 's3';
+
+export type CloudConnection = {
+    id: number;
+    provider: CloudProvider;
+    display_name: string;
+    status: string;
 };
 
-type Provider = SampleCloud['provider'];
-
 export const providerColors = {
-    google: { icon: 'bg-cloud-google-soft text-cloud-google', progress: 'bg-cloud-google' },
-    onedrive: { icon: 'bg-cloud-onedrive-soft text-cloud-onedrive', progress: 'bg-cloud-onedrive' },
-    dropbox: { icon: 'bg-cloud-dropbox-soft text-cloud-dropbox', progress: 'bg-cloud-dropbox' },
-    s3: { icon: 'bg-cloud-s3-soft text-cloud-s3', progress: 'bg-cloud-s3' },
-} satisfies Record<Provider, { icon: string; progress: string }>;
+    google: { icon: 'bg-cloud-google-soft text-cloud-google' },
+    onedrive: { icon: 'bg-cloud-onedrive-soft text-cloud-onedrive' },
+    dropbox: { icon: 'bg-cloud-dropbox-soft text-cloud-dropbox' },
+    s3: { icon: 'bg-cloud-s3-soft text-cloud-s3' },
+} satisfies Record<CloudProvider, { icon: string }>;
 export const providerNames = {
     google: 'Google Drive',
     onedrive: 'OneDrive',
@@ -27,7 +26,7 @@ export const providerNames = {
     s3: 'Amazon S3',
 } as const;
 
-const providerIcons: Partial<Record<Provider, string>> = {
+const providerIcons: Record<CloudProvider, string> = {
     google: googleDriveIcon,
     onedrive: oneDriveIcon,
     dropbox: dropboxIcon,
@@ -38,7 +37,7 @@ export function ProviderIcon({
     provider,
     size = 'md',
 }: {
-    provider: Provider;
+    provider: CloudProvider;
     size?: 'xs' | 'sm' | 'md' | 'lg' | number;
 }) {
     const sizes = {
@@ -68,6 +67,11 @@ export function ProviderIcon({
 }
 
 const icons = {
+    home: <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z" />,
+    refresh: <path d="M20 7v5h-5M4 17v-5h5m-4-2a7 7 0 0 1 12-4l3 4m-16 4 3 4a7 7 0 0 0 12-4" />,
+    folderPlus: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 3v7m-3-3.5h6" />,
+    search: <path d="m16 16 4 4m-3-8a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z" />,
+    list: <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" />,
     grid: (
         <>
             <rect x="3" y="3" width="7" height="7" rx="1" />
@@ -97,6 +101,34 @@ const icons = {
     plus: <path d="M12 5v14m-7-7h14" />,
     upload: <path d="M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5m-8 2V4m-5 5 5-5 5 5" />,
     arrow: <path d="M7 17 17 7M7 7h10v10" />,
+    back: <path d="m12 19-7-7 7-7M5 12h14" />,
+    forward: <path d="m12 5 7 7-7 7M5 12h14" />,
+    check: <path d="m5 12 4 4L19 6" />,
+    success: (
+        <>
+            <circle cx="12" cy="12" r="9" />
+            <path d="m8 12 3 3 5-5" />
+        </>
+    ),
+    info: (
+        <>
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 11v5m0-8h.01" />
+        </>
+    ),
+    shield: <path d="M12 22s7-3.5 7-10V6l-7-3-7 3v6c0 6.5 7 10 7 10Zm-3-10 2 2 4-4" />,
+    eye: (
+        <>
+            <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z" />
+            <circle cx="12" cy="12" r="2.5" />
+        </>
+    ),
+    eyeOff: (
+        <>
+            <path d="M3 3l18 18M10.6 6.1 12 6c6.4 0 10 6 10 6a15 15 0 0 1-3.6 3.7M6.2 7.8A15 15 0 0 0 2 12s3.6 6 10 6a11 11 0 0 0 4-.7" />
+            <path d="M10.2 10.2a2.5 2.5 0 0 0 3.6 3.6" />
+        </>
+    ),
     file: <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7M8 14h8m-8 3h6" />,
     image: (
         <>

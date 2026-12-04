@@ -8,3 +8,7 @@
 /storage/framework/air
 /storage/framework/air-queue
 /storage/framework/auth-build
+/storage/framework/pdrive-test
+/storage/framework/*-release.*/
+/storage/framework/s3-ui-build.*/
+/docs/

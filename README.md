@@ -71,6 +71,33 @@ The routes use session cookies and Laravel's web CSRF middleware. First call `GE
 | `POST /auth/settings/passkey/start`, `POST /auth/settings/passkey/finish?label=…` | Get registration options; submit the serialized browser credential as JSON. |
 | `DELETE /auth/session` | Log out. |
 
+## Cloud file API
+
+These owner-only endpoints use the same session and CSRF protections as the auth API. IDs are pDrive database IDs, not provider references. List endpoints return up to 100 rows; repeat the request with `after=next_after` to continue.
+
+| Method and path | Input or behavior |
+| --- | --- |
+| `GET /clouds` | List connection summaries without credentials. |
+| `POST /clouds/s3` | Check the bucket and save the connection only on success. Accepts `display_name`, `bucket`, `region`, `endpoint`, `addressing_style`, `access_key_id`, `secret_access_key`, optional `session_token`, and optional `skip_tls_verify` for compatible endpoints. |
+| `POST /clouds/{connection}/browse` | Refresh and return one S3 folder page; JSON `parent_id` (null for root) and optional opaque `after` from the previous `next_after`. |
+| `GET /clouds/{connection}/items` | List indexed children; optional `parent` is an indexed folder ID, omitted for root. |
+| `GET /clouds/{connection}/items/{item}/download` | Stream as an attachment. |
+| `GET /clouds/{connection}/items/{item}/preview` | Stream a detected raster image or plain text. Other formats return 501. |
+| `POST /clouds/{connection}/items/upload` | Multipart `file` (up to 16 MiB, subject to request limits), optional `name` and `parent_id`. |
+| `POST /clouds/{connection}/items/folders` | JSON `{"name":"Reports","parent_id":null}`. |
+| `PATCH /clouds/{connection}/items/{item}/name` | JSON `{"name":"Report.pdf"}`. |
+| `PATCH /clouds/{connection}/items/{item}/parent` | JSON `{"parent_id":123}`, or `null` for root. The destination must be in the same connection. |
+
+To connect Amazon S3, leave `endpoint` blank; pDrive uses the AWS regional endpoint. For an S3-compatible provider, supply the public HTTPS API origin (not a bucket URL, CDN URL, or admin console URL) and the provider’s signing region, such as `auto` where documented. Choose `path` (`endpoint/bucket/key`) or `virtual` (`bucket.endpoint/key`) based on provider requirements. Supply a session token only for temporary credentials. A public HTTPS endpoint can use any valid TCP port. TLS certificate verification is on by default; disable it only for a trusted compatible endpoint when a valid certificate cannot be used. This does not allow private destinations. The connection check uses `ListObjectsV2` and requires bucket list access; it does not write to the bucket. File operations need the corresponding object permissions. The app stores access keys and session tokens encrypted using a key derived from `APP_KEY`. Keep `APP_KEY` stable; cloud credentials do not currently use `APP_PREVIOUS_KEYS`.
+
+Browsing S3 lists one live page and indexes those results; it does not reconcile unseen items, start a full scan, or calculate account usage. The S3 connection also supports preview, download, upload and folder creation through the file API. S3/MinIO files support rename, move within the same connection, Trash, restore, and permanent deletion. Rename, move, Trash and restore use a conditional write with a 16 MiB per-file limit. Move destinations are drawn from folders already indexed by browsing. On a versioned bucket, rename, move and soft delete affect the current object without wiping older source versions. Permanent deletion verifies versioning and deletes every version and delete marker of the exact key, never other prefix matches. Provider permissions, versioning limits and Object Lock can prevent completion. OAuth connection setup and token refresh are not available yet.
+
+S3/MinIO folder operations use a durable per-connection job and show progress. They require the folder operations migration and a separately started `app cloud:work-folders --confirm` worker. Moves and Trash transfers preserve the tree, refuse an occupied destination prefix, and verify every copy before beginning conditional source removal. They accept at most 10,000 live objects per tree, up to 16 MiB each. Permanent deletion also verifies deletion of all versions and markers below the exact folder prefix, with a 10,000 version/marker cap and no per-file size limit. Job interruption or an unverified result can leave copies behind and is reported as partial; review both prefixes before trying again. Providers must honor conditional writes and deletes. A worker may hold the connection mutation lock while a job runs; browsing and other mutations on that connection can wait or time out.
+
+Trash can be restored for 7 days. Expired objects can be removed with `app cloud:purge-trash --connection=ID --confirm`; it is not scheduled automatically. Noncurrent versions of previously restored Trash objects can be retained by versioned buckets; configure a lifecycle rule for the reserved `.pdrive-trash/` prefix if you need to expire those versions too.
+
+A provider mutation and the PostgreSQL index update are not atomic across systems. If the provider succeeds but the index update fails, reconcile before retrying an upload or folder creation; repeating those operations can create duplicates on providers that allow them.
+
 ## About Laravel
 
 Laravel for Go is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
