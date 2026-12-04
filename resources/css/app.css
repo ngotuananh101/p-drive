@@ -9,12 +9,20 @@
 
 @theme {
     --font-sans:
-        'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
-        'Segoe UI Symbol', 'Noto Color Emoji';
-    --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+        ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
+        'Noto Color Emoji';
 }
 
 @theme inline {
+    --color-workspace-canvas: var(--workspace-canvas);
+    --color-cloud-google: var(--cloud-google);
+    --color-cloud-google-soft: var(--cloud-google-soft);
+    --color-cloud-onedrive: var(--cloud-onedrive);
+    --color-cloud-onedrive-soft: var(--cloud-onedrive-soft);
+    --color-cloud-dropbox: var(--cloud-dropbox);
+    --color-cloud-dropbox-soft: var(--cloud-dropbox-soft);
+    --color-cloud-s3: var(--cloud-s3);
+    --color-cloud-s3-soft: var(--cloud-s3-soft);
     --color-auth-bg: var(--auth-bg);
     --color-auth-panel: var(--auth-panel);
     --color-auth-surface: var(--auth-surface);
@@ -44,6 +52,15 @@
 
 @layer theme {
     [data-auth-theme] {
+        --workspace-canvas: #f6f6f7;
+        --cloud-google: #188038;
+        --cloud-google-soft: #e6f4ea;
+        --cloud-onedrive: #006bb9;
+        --cloud-onedrive-soft: #e6f3fc;
+        --cloud-dropbox: #5142cb;
+        --cloud-dropbox-soft: #eeebff;
+        --cloud-s3: #a75100;
+        --cloud-s3-soft: #fff0de;
         --auth-bg: #fdfdfd;
         --auth-panel: #f9f5f5;
         --auth-surface: #fff;
@@ -72,6 +89,15 @@
     }
 
     [data-auth-theme='dark'] {
+        --workspace-canvas: #17171b;
+        --cloud-google: #81c995;
+        --cloud-google-soft: #203a2a;
+        --cloud-onedrive: #70bfff;
+        --cloud-onedrive-soft: #1c354b;
+        --cloud-dropbox: #b4a6ff;
+        --cloud-dropbox-soft: #322b52;
+        --cloud-s3: #ffb75e;
+        --cloud-s3-soft: #462e19;
         --auth-bg: #17171b;
         --auth-panel: #231a1d;
         --auth-surface: #27252b;

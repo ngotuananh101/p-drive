@@ -49,7 +49,7 @@ export default function Welcome({ signedIn }: Props) {
                     <p className="rounded-full border border-auth-border/70 bg-auth-surface/75 px-4 py-1.5 text-xs font-bold tracking-[0.22em] text-auth-accent uppercase backdrop-blur-sm">
                         pDrive
                     </p>
-                    <h1 className="font-serif text-5xl leading-[0.97] tracking-tight text-auth-text sm:text-7xl lg:text-8xl">
+                    <h1 className="text-5xl leading-[1.02] font-semibold tracking-tight text-auth-text sm:text-7xl lg:text-8xl">
                         {t('landing.titleLine1')}
                         <br />
                         {t('landing.titleLine2')}

@@ -41,7 +41,7 @@ export function AuthLayout({ children }: AuthLayoutProps) {
 
     return (
         <div
-            className="relative isolate grid min-h-svh grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto] bg-auth-bg font-[family-name:ui-sans-serif,system-ui,sans-serif] text-auth-text min-[851px]:grid-cols-[minmax(0,46fr)_minmax(0,54fr)] min-[851px]:grid-rows-[85px_minmax(0,1fr)_auto]"
+            className="relative isolate grid min-h-svh grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto] bg-auth-bg text-auth-text min-[851px]:grid-cols-[minmax(0,46fr)_minmax(0,54fr)] min-[851px]:grid-rows-[85px_minmax(0,1fr)_auto]"
             data-auth-theme={theme}
             data-theme={theme}
             lang={language}

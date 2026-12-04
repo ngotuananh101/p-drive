@@ -7,6 +7,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/handlers/authsessions"
+	"app/handlers/profile"
 )
 
 func authRoutes(route *routing.Router) {
@@ -23,6 +24,7 @@ func authRoutes(route *routing.Router) {
 		route.Post("/passkey/finish", authsessions.FinishPasskey).Middleware(middleware.ThrottlePerMinute(10)).Limits(web.Limits{Body: 64 << 10})
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 			route.Delete("/session", authsessions.Destroy)
+			route.JSON().Patch("/settings/profile", profile.Update)
 			route.Post("/settings/totp/start", authsessions.BeginTOTP).Middleware(middleware.ThrottlePerMinute(5))
 			route.Post("/settings/totp/confirm", authsessions.ConfirmTOTP).Middleware(middleware.ThrottlePerMinute(10))
 			route.Post("/settings/passkey/start", authsessions.BeginPasskeyEnrollment).Middleware(middleware.ThrottlePerMinute(5))
