@@ -37,17 +37,8 @@ func ConfirmTOTP(r *web.Request) *web.Response {
 	return jsonResponse(map[string]string{"status": "enrolled"})
 }
 
-func BeginGoogle(r *web.Request) *web.Response { return beginGoogle(r, nil) }
-
-func BeginGoogleLink(r *web.Request) *web.Response {
-	if !fresh(r) {
-		return reauthenticationRequired()
-	}
-	return beginGoogle(r, models.CurrentUser(r))
-}
-
-func beginGoogle(r *web.Request, owner *models.User) *web.Response {
-	url, err := services.From(r).Passwordless.BeginGoogle(r, owner)
+func BeginGoogle(r *web.Request) *web.Response {
+	url, err := services.From(r).Passwordless.BeginGoogle(r)
 	if err != nil {
 		return factorFailure(err)
 	}
@@ -59,26 +50,34 @@ type googleCallback struct {
 	Code  string `json:"code"`
 }
 
-func FinishGoogle(r *web.Request) *web.Response { return finishGoogle(r, nil) }
-
-func FinishGoogleLink(r *web.Request) *web.Response {
-	if !fresh(r) {
-		return reauthenticationRequired()
+func FinishGoogle(r *web.Request) *web.Response {
+	result := finishGoogle(r)
+	if r.ExpectsJSON() {
+		return result
 	}
-	return finishGoogle(r, models.CurrentUser(r))
+
+	destination := "/login"
+	switch result.Status {
+	case http.StatusOK:
+		destination = "/home"
+	case http.StatusAccepted:
+		// The pending login is already stored in the session.
+	default:
+		r.Session().Flash(googleErrorKey, true)
+	}
+	return web.Redirect(destination).
+		WithHeader("Cache-Control", "no-store").
+		WithHeader("Referrer-Policy", "no-referrer")
 }
 
-func finishGoogle(r *web.Request, owner *models.User) *web.Response {
+func finishGoogle(r *web.Request) *web.Response {
 	query, err := r.Query[googleCallback]()
 	if err != nil || query.State == "" || query.Code == "" {
 		return invalid()
 	}
-	user, err := services.From(r).Passwordless.FinishGoogle(r, owner, query.State, query.Code)
+	user, err := services.From(r).Passwordless.FinishGoogle(r, query.State, query.Code)
 	if err != nil {
 		return factorFailure(err)
-	}
-	if owner != nil {
-		return jsonResponse(map[string]string{"status": "linked"}).WithHeader("Referrer-Policy", "no-referrer")
 	}
 	return afterPrimary(r, user).WithHeader("Referrer-Policy", "no-referrer")
 }

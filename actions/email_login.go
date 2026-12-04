@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"strings"
 	"time"
@@ -67,6 +69,15 @@ func RequestEmailCode(ctx context.Context, email, browserToken string) (bool, er
 	}
 
 	if err := mail.To(mail.Addr(owner.Email)).Send(ctx, mails.LoginCode{Code: code}); err != nil {
+		attrs := []slog.Attr{slog.String("mailer", config.From(ctx).Mail.Mailer)}
+		var smtpErr *mails.SMTPError
+		if errors.As(err, &smtpErr) {
+			attrs = append(attrs, slog.String("stage", smtpErr.Stage), slog.String("reason", smtpErr.Reason))
+			if smtpErr.Code != 0 {
+				attrs = append(attrs, slog.Int("smtp_code", smtpErr.Code))
+			}
+		}
+		slog.LogAttrs(ctx, slog.LevelWarn, "Email sign-in code delivery failed", attrs...)
 		if _, discardErr := db.Exec(ctx, "update auth_email_codes set consumed_at = ? where user_id = ? and browser_token = ?", now, owner.ID, browserToken); discardErr != nil {
 			return false, fmt.Errorf("discard undelivered email code: %w", discardErr)
 		}

@@ -3,13 +3,18 @@ package feature_test
 import (
 	"testing"
 
-	laravel "go.laravel.com"
-
+	"app/models"
 	"app/tests"
 )
 
-func TestTheWelcomePageRenders(t *testing.T) {
+func TestLandingAndHomeAccess(t *testing.T) {
 	client := tests.New(t)
 
-	client.Get("/").AssertOK().AssertInertia("Welcome").AssertProp("laravelVersion", laravel.Version)
+	client.Get("/").AssertOK().AssertInertia("Welcome").AssertProp("signedIn", false)
+	client.Get("/home").AssertRedirect("/login").AssertInertia("Auth/Login")
+
+	owner := &models.User{ID: 1, Name: "Test owner", Email: "owner@example.test"}
+	client.ActingAs(owner).Get("/").AssertOK().AssertInertia("Welcome").AssertProp("signedIn", true)
+	client.ActingAs(owner).Get("/home").AssertOK().AssertInertia("Home")
+	client.ActingAs(owner).WithoutRedirects().Get("/login").AssertRedirect("/home")
 }

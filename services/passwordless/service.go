@@ -26,14 +26,13 @@ var (
 const challengeLifetime = 5 * time.Minute
 
 type Config struct {
-	TOTPIssuer            string
-	GoogleClientID        string
-	GoogleClientSecret    string
-	GoogleRedirectURL     string
-	GoogleLinkRedirectURL string
-	PasskeyRPID           string
-	PasskeyRPName         string
-	PasskeyOrigins        []string
+	TOTPIssuer         string
+	GoogleClientID     string
+	GoogleClientSecret string
+	GoogleRedirectURL  string
+	PasskeyRPID        string
+	PasskeyRPName      string
+	PasskeyOrigins     []string
 }
 
 type Service struct {

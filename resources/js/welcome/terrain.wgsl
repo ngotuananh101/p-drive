@@ -17,8 +17,8 @@ const SPEED = 0.55;
 const CAMERA_Y = 2.6;
 const PITCH = 0.2;
 const FOCAL = 1.6;
-const OLIVE = vec3f(0.42, 0.54, 0.17);
-const MOSS = vec3f(0.22, 0.30, 0.08);
+const CRIMSON = vec3f(0.86, 0.08, 0.17);
+const DEEP_RED = vec3f(0.66, 0.05, 0.12);
 
 fn hash(p: vec2f) -> f32 {
   return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453);
@@ -87,7 +87,7 @@ struct VertexOut {
 
   var out: VertexOut;
   out.local = corner;
-  out.color = mix(MOSS, OLIVE, smoothstep(0.2, 0.7, height));
+  out.color = mix(DEEP_RED, CRIMSON, smoothstep(0.2, 0.7, height));
   out.alpha = far * near * (0.45 + height * 0.55) * params.intro;
 
   let size = clamp(11.0 / depth, 0.9, 3.6) * params.pixelRatio;

@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/date"
+	"go.laravel.com/inertia"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -22,6 +23,7 @@ import (
 
 const emailKey = "auth_email_code"
 const pendingKey = "auth_pending_login"
+const googleErrorKey = "auth_google_error"
 const freshKey = "auth_authenticated_at"
 const freshLifetime = 10 * time.Minute
 
@@ -39,6 +41,21 @@ type codeInput struct {
 
 func (f *codeInput) Rules() validation.Rules {
 	return validation.For(f, rule.Field(&f.Code, rule.Required, rule.Regex(`^[0-9]{6}$`)))
+}
+
+func Create(r *web.Request) *web.Response {
+	svc := services.From(r).Passwordless
+	stage := "email"
+	if pending, _ := r.Session().Value[string](pendingKey); pending != "" {
+		stage = "totp"
+	}
+	googleError, _ := r.Session().Value[bool](googleErrorKey)
+	return inertia.Render("Auth/Login", inertia.Props{
+		"googleEnabled":  svc.GoogleEnabled(),
+		"passkeyEnabled": svc.PasskeyEnabled(),
+		"stage":          stage,
+		"googleError":    googleError,
+	}).WithHeader("Cache-Control", "no-store")
 }
 
 func Show(r *web.Request) *web.Response {

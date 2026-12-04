@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import '@heroui/styles';
 
 @source '../js';
 
@@ -11,4 +12,87 @@
         'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
         'Segoe UI Symbol', 'Noto Color Emoji';
     --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+}
+
+@theme inline {
+    --color-auth-bg: var(--auth-bg);
+    --color-auth-panel: var(--auth-panel);
+    --color-auth-surface: var(--auth-surface);
+    --color-auth-text: var(--auth-text);
+    --color-auth-muted: var(--auth-muted);
+    --color-auth-subtle: var(--auth-subtle);
+    --color-auth-border: var(--auth-border);
+    --color-auth-divider: var(--auth-divider);
+    --color-auth-accent: var(--auth-accent);
+    --color-auth-accent-hover: var(--auth-accent-hover);
+    --color-auth-accent-soft: var(--auth-accent-soft);
+    --color-auth-on-accent: var(--auth-on-accent);
+    --color-auth-focus: var(--auth-focus);
+    --radius-auth: var(--auth-radius);
+    --color-auth-panel-line: var(--auth-panel-line);
+    --color-auth-panel-glow: var(--auth-panel-glow);
+    --shadow-auth-card: var(--auth-card-shadow);
+    --color-auth-badge-bg: var(--auth-badge-bg);
+    --color-auth-badge-text: var(--auth-badge-text);
+    --color-auth-brand: var(--auth-brand);
+    --color-auth-provider-blue-bg: var(--auth-provider-blue-bg);
+    --color-auth-provider-blue-text: var(--auth-provider-blue-text);
+    --color-auth-provider-orange-bg: var(--auth-provider-orange-bg);
+    --color-auth-provider-orange-text: var(--auth-provider-orange-text);
+    --spacing-auth-gutter: var(--auth-gutter);
+}
+
+@layer theme {
+    [data-auth-theme] {
+        --auth-bg: #fdfdfd;
+        --auth-panel: #f9f5f5;
+        --auth-surface: #fff;
+        --auth-text: #222429;
+        --auth-muted: #636773;
+        --auth-subtle: #6e6a72;
+        --auth-border: #d9d9df;
+        --auth-divider: #eceaeb;
+        --auth-accent: #cc0714;
+        --auth-accent-hover: #b30611;
+        --auth-accent-soft: #feeeee;
+        --auth-on-accent: #fff;
+        --auth-focus: #c50715;
+        --auth-radius: 9px;
+        --auth-panel-line: #eee1e1;
+        --auth-panel-glow: #ffebec;
+        --auth-card-shadow: 0 16px 44px rgb(110 38 44 / 4%);
+        --auth-badge-bg: #fcf5e3;
+        --auth-badge-text: #815709;
+        --auth-brand: #ed0716;
+        --auth-provider-blue-bg: #ecf3ff;
+        --auth-provider-blue-text: #175ac4;
+        --auth-provider-orange-bg: #fbf2e9;
+        --auth-provider-orange-text: #a74b00;
+        --auth-gutter: clamp(24px, 3.333vw, 48px);
+    }
+
+    [data-auth-theme='dark'] {
+        --auth-bg: #17171b;
+        --auth-panel: #231a1d;
+        --auth-surface: #27252b;
+        --auth-text: #f6f1f3;
+        --auth-muted: #c2bbc5;
+        --auth-subtle: #beb1ba;
+        --auth-border: #56505b;
+        --auth-divider: #423941;
+        --auth-accent: #ff7a85;
+        --auth-accent-hover: #ff9ba4;
+        --auth-accent-soft: #42282e;
+        --auth-on-accent: #231417;
+        --auth-focus: #ff8d98;
+        --auth-panel-line: #443037;
+        --auth-panel-glow: #40262e;
+        --auth-card-shadow: 0 16px 44px rgb(0 0 0 / 18%);
+        --auth-badge-bg: #3d3020;
+        --auth-badge-text: #f4cb82;
+        --auth-provider-blue-bg: #263953;
+        --auth-provider-blue-text: #a3c7ff;
+        --auth-provider-orange-bg: #472e24;
+        --auth-provider-orange-text: #ffc08c;
+    }
 }

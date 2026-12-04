@@ -31,7 +31,7 @@ With no Laravel CLI, use `go run . migrate` and `go run . owner:create ...`. An 
 
 - **Email OTP:** set a real mailer (e.g. `MAIL_MAILER=resend`, `RESEND_API_KEY` and a verified `MAIL_FROM_ADDRESS`). The log mailer is deliberately blocked for OTP outside tests. Codes last five minutes, are tied to the browser session, and are single-use with up to five attempts and one send per minute for the owner.
 - **Authenticator:** enroll after signing in, then confirm the displayed secret with a TOTP code. Once active, TOTP is required after email OTP or Google, never accepted on its own. Before enabling TOTP, retain access to the authenticator or register a passkey on a backup device; recovery and factor removal are not exposed by this version.
-- **Google:** configure all `GOOGLE_*` settings and register two redirect URIs in Google Cloud: `/auth/google/callback` and `/auth/settings/google/callback` (using the app's full origin). Link Google while authenticated; it must return a verified email matching the owner, and subsequent logins must match the linked Google subject. Google does not provision accounts.
+- **Google:** set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URL`. Register the full HTTPS `/auth/google/callback` URL in Google Cloud. pDrive signs in the existing owner when Google's verified Gmail or Google Workspace email matches the owner. No manual linking or account creation. Use email OTP for addresses Google does not manage.
 - **Passkey:** set `PASSKEY_RP_ID` to the RP domain and `PASSKEY_ORIGINS` to the comma-separated allowed browser origin(s), e.g. `https://drive.example.com`. Use HTTPS outside loopback development. An enrolled passkey with user verification can sign in on its own.
 
 Use HTTPS and secure session cookies in deployment, a server-side session driver (e.g. `database`), and a shared cache store for rate limiting. Preserve the app encryption key when deploying; it also protects the enrolled TOTP secret. By default Laravel creates numbered databases for development tests. If `DATABASE_URL` already points to a dedicated test database, run `PDRIVE_USE_CONFIGURED_TEST_DB=1 go test ./...` to use it directly. This applies pending migrations to that database and rolls back each test’s data changes. Do not use this flag against a production database or a database containing an existing owner.
@@ -53,6 +53,8 @@ MAIL_FROM_NAME=pDrive
 
 Use a Google App Password (requires 2-Step Verification and an eligible account), not your normal Google password. The sender can differ from the owner's login email. For implicit TLS, set `MAIL_PORT=465` and `MAIL_ENCRYPTION=tls`. The transport verifies the SMTP server certificate and never falls back to plaintext. It uses SMTP AUTH PLAIN over TLS when credentials are supplied; omit both credentials only for an authorized relay. Restart pDrive after changing its environment.
 
+Run `./app mail:check` after building the Go binary to check SMTP connectivity, TLS, authentication and the configured envelope sender. It does not send a message or verify inbox delivery. Failed attempts report the SMTP stage and numeric reply code when available, without logging the reply text or OTP.
+
 ### Auth JSON endpoints
 
 The routes use session cookies and Laravel's web CSRF middleware. First call `GET /auth/session`, keep the cookies, and echo the current `XSRF-TOKEN` cookie in `X-XSRF-TOKEN` on mutations. Send `Accept: application/json`. For security setup, sign in within the last ten minutes.
@@ -66,7 +68,6 @@ The routes use session cookies and Laravel's web CSRF middleware. First call `GE
 | `POST /auth/google/start` | Returns `url` for browser navigation; Google returns to the login callback. |
 | `POST /auth/passkey/start`, `POST /auth/passkey/finish` | Get WebAuthn `publicKey` options; submit the serialized browser assertion as JSON. |
 | `POST /auth/settings/totp/start`, `POST /auth/settings/totp/confirm` | Get `secret` and `uri`; confirm with `{"code":"123456"}`. |
-| `POST /auth/settings/google/start` | Returns `url` for browser navigation; Google returns to the linking callback. |
 | `POST /auth/settings/passkey/start`, `POST /auth/settings/passkey/finish?label=…` | Get registration options; submit the serialized browser credential as JSON. |
 | `DELETE /auth/session` | Log out. |
 

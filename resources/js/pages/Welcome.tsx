@@ -1,36 +1,54 @@
+import { Head, Link as InertiaLink } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
-import laravel from '../../images/laravel.svg';
 import sky from '../../images/sky.webp';
+import { ThemeToggle } from '../components/ThemeToggle';
+import { useTheme } from '../hooks/useTheme';
 
 interface Props {
-    laravelVersion: string;
+    signedIn: boolean;
 }
 
-const docs = 'https://laravel.com/go/docs';
+export default function Welcome({ signedIn }: Props) {
+    const { theme, toggleTheme } = useTheme();
 
-export default function Welcome({ laravelVersion }: Props) {
     return (
         <>
-            <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-white text-[#706f6c]">
+            <Head title="pDrive" />
+            <main
+                data-auth-theme={theme}
+                data-theme={theme}
+                className="relative isolate grid min-h-svh place-items-center overflow-hidden bg-auth-bg px-6 py-24 text-auth-text"
+            >
                 <Terrain />
-
-                <footer className="absolute inset-x-0 bottom-6 flex items-center justify-center gap-4">
-                    <img
-                        src={laravel}
-                        alt="Laravel"
-                        title={`Laravel for Go v${laravelVersion}`}
-                        className="h-6 w-auto opacity-65"
+                <div className="absolute top-6 right-6 z-20 flex items-center gap-2">
+                    <ThemeToggle
+                        dark={theme === 'dark'}
+                        label={theme === 'dark' ? 'Bật chế độ sáng' : 'Bật chế độ tối'}
+                        onPress={toggleTheme}
+                        className="size-10 rounded-full border border-auth-border bg-auth-surface text-auth-text data-[hovered]:bg-auth-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus"
                     />
-                    <a
-                        href={docs}
-                        target="_blank"
-                        className="font-medium text-zinc-450 underline decoration-zinc-500/30 underline-offset-4 transition hover:decoration-zinc-500 text-[11px]"
+                    <InertiaLink
+                        href={signedIn ? '/home' : '/login'}
+                        className="button button--primary rounded-full bg-auth-accent px-5 text-auth-on-accent hover:bg-auth-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus"
                     >
-                        Documentation
-                    </a>
-                </footer>
-            </div>
+                        {signedIn ? 'Vào pDrive' : 'Đăng nhập'}
+                    </InertiaLink>
+                </div>
+                <div className="relative z-10 flex max-w-3xl flex-col items-center gap-5 text-center">
+                    <p className="rounded-full border border-auth-border/70 bg-auth-surface/75 px-4 py-1.5 text-xs font-bold tracking-[0.22em] text-auth-accent uppercase backdrop-blur-sm">
+                        pDrive
+                    </p>
+                    <h1 className="font-serif text-5xl leading-[0.97] tracking-tight text-auth-text sm:text-7xl lg:text-8xl">
+                        Mọi cloud.
+                        <br />
+                        Một nơi duy nhất.
+                    </h1>
+                    <p className="max-w-md text-balance text-base leading-relaxed font-medium text-auth-text sm:text-lg">
+                        Kết nối không gian lưu trữ của bạn và tìm thấy mọi thứ dễ dàng hơn.
+                    </p>
+                </div>
+            </main>
         </>
     );
 }
@@ -63,7 +81,7 @@ function Terrain() {
         <>
             {!rendering && (
                 <div
-                    className="absolute inset-0 bg-cover bg-top bg-no-repeat opacity-20"
+                    className="absolute inset-0 bg-cover bg-top bg-no-repeat opacity-20 grayscale"
                     style={{ backgroundImage: `url(${sky})` }}
                 />
             )}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.laravel.com/date"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/mail"
 	"go.laravel.com/mailtest"
 
@@ -86,6 +87,21 @@ func TestOwnerCanEnrollTOTPAndEmailThenNeedsSecondProof(t *testing.T) {
 	client.NewBrowser().PostJSON("/auth/totp/verify", map[string]string{"code": totp}).AssertUnauthorized()
 	client.PostJSON("/auth/totp/verify", map[string]string{"code": totp}).AssertOK().AssertAuthenticatedAs(&owner)
 	client.PostJSON("/auth/totp/verify", map[string]string{"code": totp}).AssertUnauthorized()
+}
+
+func TestUnconfiguredAuthProvidersAndGuestSetupAreRejected(t *testing.T) {
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"GOOGLE_CLIENT_ID": "", "GOOGLE_CLIENT_SECRET": "", "GOOGLE_REDIRECT_URL": "",
+		"PASSKEY_RP_ID": "", "PASSKEY_ORIGINS": "",
+	}))
+	client.GetJSON("/auth/session").AssertOK().
+		AssertJSONPath("google_enabled", false).AssertJSONPath("passkey_enabled", false)
+	for _, method := range []string{"google", "passkey"} {
+		client.PostJSON("/auth/"+method+"/start", nil).AssertStatus(503).AssertGuest()
+	}
+	client.PostJSON("/auth/settings/passkey/start", nil).AssertUnauthorized()
+	client.PostJSON("/auth/settings/google/start", nil).AssertStatus(404)
+	client.GetJSON("/auth/google/callback?state=unbound&code=unbound").AssertStatus(503).AssertGuest()
 }
 
 func authenticatorCode(t *testing.T, secret string, now time.Time) string {

@@ -19,6 +19,13 @@ import (
 	"go.laravel.com/mail"
 )
 
+func TestSMTPFailureOmitsServerReplyText(t *testing.T) {
+	err := smtpFailure("auth", &textproto.Error{Code: 535, Msg: "private server reply"})
+	if got := err.Error(); got != "SMTP auth: rejected (code 535)" {
+		t.Fatalf("unexpected diagnostic: %q", got)
+	}
+}
+
 func TestSMTPDeliversMIMEOverTLS(t *testing.T) {
 	certServer := httptest.NewTLSServer(http.NotFoundHandler())
 	serverTLS := &tls.Config{Certificates: certServer.TLS.Certificates}

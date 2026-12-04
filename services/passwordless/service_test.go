@@ -47,28 +47,21 @@ func TestTOTPMatchesPublishedVectorsAndClockWindow(t *testing.T) {
 	}
 }
 
-func TestGoogleUsesSeparateCallbacksAndS256(t *testing.T) {
-	google, err := newGoogle(Config{
-		GoogleClientID: "app", GoogleClientSecret: "secret", GoogleRedirectURL: "https://drive.example/login/google/callback",
-		GoogleLinkRedirectURL: "https://drive.example/settings/google/callback",
-	})
+func TestGoogleUsesLoginCallbackAndS256(t *testing.T) {
+	callback := "https://drive.example/auth/google/callback"
+	google, err := newGoogle(Config{GoogleClientID: "app", GoogleClientSecret: "secret", GoogleRedirectURL: callback})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, cfg := range []oauth2.Config{google.login, google.link} {
-		raw := cfg.AuthCodeURL("state", oidc.Nonce("nonce"), oauth2.S256ChallengeOption(oauth2.GenerateVerifier()))
-		u, err := url.Parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		q := u.Query()
-		if u.Host != "accounts.google.com" || q.Get("scope") != "openid email" || q.Get("state") != "state" ||
-			q.Get("nonce") != "nonce" || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" || q.Get("redirect_uri") != cfg.RedirectURL {
-			t.Errorf("unexpected Google authorization request: %s", raw)
-		}
+	raw := google.login.AuthCodeURL("state", oidc.Nonce("nonce"), oauth2.S256ChallengeOption(oauth2.GenerateVerifier()))
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if google.login.RedirectURL == google.link.RedirectURL {
-		t.Fatal("configured setup callback not used")
+	q := u.Query()
+	if u.Host != "accounts.google.com" || q.Get("scope") != "openid email" || q.Get("state") != "state" ||
+		q.Get("nonce") != "nonce" || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" || q.Get("redirect_uri") != callback {
+		t.Errorf("unexpected Google authorization request: %s", raw)
 	}
 }
 
@@ -121,23 +114,25 @@ func TestGoogleTokenVerificationRejectsWrongSignatureIssuerAudienceExpiryAndNonc
 	}
 }
 
-func TestGoogleClaimsRequireOneAudienceAndVerifiedOwnerEmail(t *testing.T) {
+func TestGoogleClaimsRequireVerifiedGoogleManagedOwnerEmail(t *testing.T) {
 	for _, tt := range []struct {
-		name               string
-		audience           []string
-		party, email       string
-		verified, accepted bool
+		name                              string
+		audience                          []string
+		party, email, owner, hostedDomain string
+		verified, accepted                bool
 	}{
-		{"match", []string{"client"}, "", "OWNER@example.org", true, true},
-		{"unverified", []string{"client"}, "", "owner@example.org", false, false},
-		{"wrong mail", []string{"client"}, "", "other@example.org", true, false},
-		{"wrong audience", []string{"other"}, "", "owner@example.org", true, false},
-		{"multiple audiences", []string{"client", "other"}, "client", "owner@example.org", true, false},
-		{"wrong party", []string{"client"}, "other", "owner@example.org", true, false},
+		{"Gmail", []string{"client"}, "", "OWNER@gmail.com", "owner@gmail.com", "", true, true},
+		{"Workspace", []string{"client"}, "", "owner@example.org", "owner@example.org", "example.org", true, true},
+		{"third-party mailbox", []string{"client"}, "", "owner@example.org", "owner@example.org", "", true, false},
+		{"unverified", []string{"client"}, "", "owner@gmail.com", "owner@gmail.com", "", false, false},
+		{"wrong email", []string{"client"}, "", "other@gmail.com", "owner@gmail.com", "", true, false},
+		{"wrong audience", []string{"other"}, "", "owner@gmail.com", "owner@gmail.com", "", true, false},
+		{"multiple audiences", []string{"client", "other"}, "client", "owner@gmail.com", "owner@gmail.com", "", true, false},
+		{"wrong party", []string{"client"}, "other", "owner@gmail.com", "owner@gmail.com", "", true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			claims := googleClaims{Email: tt.email, EmailVerified: tt.verified, AuthorizedParty: tt.party}
-			if got := claims.matches("client", "owner@example.org", tt.audience); got != tt.accepted {
+			claims := googleClaims{Email: tt.email, EmailVerified: tt.verified, AuthorizedParty: tt.party, HostedDomain: tt.hostedDomain}
+			if got := claims.matches("client", tt.owner, tt.audience); got != tt.accepted {
 				t.Errorf("accepted = %v, want %v", got, tt.accepted)
 			}
 		})
@@ -174,7 +169,7 @@ func TestChallengeIdentityBindsBrowserAndPurpose(t *testing.T) {
 	if id != challengeID(restored, googleLoginChallenge, "token") {
 		t.Fatal("challenge identity did not survive session reload")
 	}
-	if id == challengeID(second, googleLoginChallenge, "token") || id == challengeID(first, googleLinkChallenge, "token") || id == challengeID(first, googleLoginChallenge, "other") {
+	if id == challengeID(second, googleLoginChallenge, "token") || id == challengeID(first, passkeyLoginChallenge, "token") || id == challengeID(first, googleLoginChallenge, "other") {
 		t.Fatal("challenge identity reused across browser, purpose or token")
 	}
 	if _, err := challengeSession(context.Background()); !errors.Is(err, ErrUnavailable) {
