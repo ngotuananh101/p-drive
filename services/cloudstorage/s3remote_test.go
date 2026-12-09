@@ -36,27 +36,29 @@ func (b *s3RemoteTestBody) Close() error { b.closed = true; return nil }
 
 func TestS3RemoteListExactKeysAndPagination(t *testing.T) {
 	const parent = "a+B %/"
+	// MinIO's encoding-type=url is form style: space -> "+", literal "+" -> "%2B".
+	const encodedParent = "a%2BB+%25/"
 	const cursor = "opaque+/==%2B&"
 	responses := []string{
 		`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
 		<EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextContinuationToken>opaque+/==%2B&amp;</NextContinuationToken>
-		<Contents><Key>a%2BB%20%25%2F</Key><Size>0</Size></Contents>
-		<Contents><Key>a%2BB%20%25%2Fr%C3%A9sum%C3%A9+%252F%20%3F%23</Key><Size>42</Size><LastModified>2026-01-02T03:04:05.678Z</LastModified></Contents>
-		<Contents><Key>a%2BB%20%25%2Ffolder%2F</Key><Size>0</Size></Contents>
-		<Contents><Key>a%2BB%20%25%2F%2Epdrive-trash</Key></Contents>
-		<Contents><Key>a%2BB%20%25%2Fbad%FF</Key></Contents>
-		<Contents><Key>a%2BB%20%25%2Fbad%XX</Key></Contents>
-		<Contents><Key>a%2BB%20%25%2Fbad%0A</Key></Contents>
-		<Contents><Key>a%2BB%20%25%2Fbad%5C</Key></Contents>
-		<Contents><Key>a%2BB%20%25%2Fdeep%2Fchild</Key></Contents>
+		<Contents><Key>` + encodedParent + `</Key><Size>0</Size></Contents>
+		<Contents><Key>` + minioEscape(parent+"résumé+%2F ?#") + `</Key><Size>42</Size><LastModified>2026-01-02T03:04:05.678Z</LastModified></Contents>
+		<Contents><Key>` + encodedParent + `folder/</Key><Size>0</Size></Contents>
+		<Contents><Key>` + encodedParent + `%2Epdrive-trash</Key></Contents>
+		<Contents><Key>` + encodedParent + `bad%FF</Key></Contents>
+		<Contents><Key>` + encodedParent + `bad%XX</Key></Contents>
+		<Contents><Key>` + encodedParent + `bad%0A</Key></Contents>
+		<Contents><Key>` + encodedParent + `bad%5C</Key></Contents>
+		<Contents><Key>` + encodedParent + `deep%2Fchild</Key></Contents>
 		<Contents><Key>other%2Ffile</Key></Contents>
-		<CommonPrefixes><Prefix>a%2BB%20%25%2Ffolder%2F</Prefix></CommonPrefixes>
-		<CommonPrefixes><Prefix>a%2BB%20%25%2F.PDRIVE-TRASH%2F</Prefix></CommonPrefixes>
-		<CommonPrefixes><Prefix>a%2BB%20%25%2F..%2F</Prefix></CommonPrefixes>
-		<CommonPrefixes><Prefix>a%2BB%20%25%2F%2F</Prefix></CommonPrefixes>
+		<CommonPrefixes><Prefix>` + encodedParent + `folder/</Prefix></CommonPrefixes>
+		<CommonPrefixes><Prefix>` + encodedParent + `.PDRIVE-TRASH/</Prefix></CommonPrefixes>
+		<CommonPrefixes><Prefix>` + encodedParent + `..%2F</Prefix></CommonPrefixes>
+		<CommonPrefixes><Prefix>` + encodedParent + `%2F</Prefix></CommonPrefixes>
 		</ListBucketResult>`,
 		`<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>
-		<CommonPrefixes><Prefix>a%2BB%20%25%2Fnext%20folder%2F</Prefix></CommonPrefixes></ListBucketResult>`,
+		<CommonPrefixes><Prefix>` + minioEscape(parent+"next folder/") + `</Prefix></CommonPrefixes></ListBucketResult>`,
 	}
 	var bodies []*s3RemoteTestBody
 	client := newS3RemoteTestClient(t, func(req *http.Request) (*http.Response, error) {
@@ -101,7 +103,7 @@ func TestS3RemoteListFiltersWithoutLosingCursor(t *testing.T) {
 			t.Fatalf("root List prefix: %v", req.URL)
 		}
 		body := `<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken>
-		<CommonPrefixes><Prefix>.pdrive-trash%2F</Prefix></CommonPrefixes></ListBucketResult>`
+		<CommonPrefixes><Prefix>.pdrive-trash/</Prefix></CommonPrefixes></ListBucketResult>`
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	if page, err := client.List(t.Context(), "", ""); err != nil || len(page.Items) != 0 || page.Next != "next" {

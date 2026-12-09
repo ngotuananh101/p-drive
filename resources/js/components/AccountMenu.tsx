@@ -1,6 +1,7 @@
 import { Button, Dropdown, FieldError, Form, Input, Label, Modal, TextField, toast } from '@heroui/react';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PendingButton } from './PendingButton';
 import { WorkspaceIcon } from './workspace';
 
 interface Props {
@@ -150,13 +151,13 @@ export function AccountMenu({ name, theme, onLogout, loggingOut }: Props) {
                                     >
                                         {t('profile.cancel')}
                                     </Button>
-                                    <Button
+                                    <PendingButton
                                         type="submit"
                                         isPending={saving}
                                         className="bg-auth-accent text-auth-on-accent"
                                     >
                                         {t('profile.save')}
-                                    </Button>
+                                    </PendingButton>
                                 </Modal.Footer>
                             </Form>
                         </Modal.Dialog>

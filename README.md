@@ -18,6 +18,26 @@ laravel dev
 
 Open <http://127.0.0.1:8000>. Run `go test ./...` and `npm run types:check` to check the starter.
 
+### Opt-in Vite preview proxy
+
+Normal frontend development is unchanged: Vite listens on `localhost` and uses its built-in defaults. To exercise the preview proxy setup, set the flag in the shell when starting the dev processes:
+
+```sh
+PDRIVE_VITE_PROXY=1 npm run dev
+```
+
+If the backend is already running, use `PDRIVE_VITE_PROXY=1 npm run dev:vite` instead. With the flag set, Vite:
+
+- listens on `0.0.0.0:5173` and fails if that port is taken;
+- sets `allowedHosts` to `preview-5173.ponta.dev` and serves generated URLs from `https://preview-5173.ponta.dev`;
+- allows CORS only from `https://preview-8000.ponta.dev`;
+- uses `wss://preview-5173.ponta.dev:443` for HMR, with `clientPort: 443`;
+- keeps the existing `storage/` watcher ignore.
+
+The TLS proxy for `preview-5173.ponta.dev` must forward HTTP and WebSocket upgrades to Vite on port 5173 while preserving the `preview-5173.ponta.dev` Host header; the app itself remains on `preview-8000.ponta.dev`. The flag is read from the process environment during Vite config resolution, so putting it only in `.env` is not enough. Leave it unset for ordinary local development.
+
+`laravel-vite-plugin` writes `public/hot` while Vite runs. With this flag, the marker contains `https://preview-5173.ponta.dev` because `server.origin` is set. While the marker exists, Laravel serves assets from the dev server, so checks or tests that expect built assets in `public/build` can be affected. Stop Vite normally to remove `public/hot`; the marker is gitignored.
+
 ## Single-owner authentication
 
 pDrive does not support signup or passwords. After reviewing any existing users in a database carried over from the starter, migrate and provision the owner once:

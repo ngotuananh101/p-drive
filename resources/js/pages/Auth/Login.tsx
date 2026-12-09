@@ -2,6 +2,7 @@ import { Head } from '@inertiajs/react';
 import { Button, FieldError, Form, Input, Label, TextField, toast } from '@heroui/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PendingButton } from '../../components/PendingButton';
 import { getPreferredLanguage } from '../../i18n';
 import { AuthLayout } from '../../layouts/AuthLayout';
 
@@ -201,7 +202,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                         <FieldError className="text-[13px] text-auth-accent">{t('login.invalidCode')}</FieldError>
                     </TextField>
                 )}
-                <Button
+                <PendingButton
                     type="submit"
                     fullWidth
                     className={`${actionClass} bg-auth-accent text-auth-on-accent enabled:hover:bg-auth-accent-hover`}
@@ -209,7 +210,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                     isDisabled={!!busy && busy !== 'form'}
                 >
                     {stage === 'email' ? t('login.send') : t('login.verify')} <Icon name="arrow" />
-                </Button>
+                </PendingButton>
             </Form>
             {stage === 'email' ? (
                 <>
@@ -217,7 +218,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                         {t('login.or')}
                     </div>
                     <div className="grid gap-4">
-                        <Button
+                        <PendingButton
                             type="button"
                             variant="secondary"
                             fullWidth
@@ -228,14 +229,14 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                             aria-describedby={!passkeyReady ? 'passkey-unavailable' : undefined}
                         >
                             <Icon name="fingerprint" /> {t('login.passkey')}
-                        </Button>
+                        </PendingButton>
                         {!passkeyReady && (
                             <p id="passkey-unavailable" className="sr-only">
                                 {t('login.unavailable')}
                             </p>
                         )}
                         {googleEnabled && (
-                            <Button
+                            <PendingButton
                                 type="button"
                                 variant="secondary"
                                 fullWidth
@@ -268,7 +269,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                                     />
                                 </svg>
                                 {t('login.google')}
-                            </Button>
+                            </PendingButton>
                         )}
                     </div>
                 </>

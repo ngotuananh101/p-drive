@@ -2,6 +2,16 @@ import { Button, Card, Dropdown, Form, Input, Label, Modal, TextField } from '@h
 import { Head, router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { CloudConnect } from '../components/CloudConnect';
+import { CloudConnectionEditDialog, applyCloudConnectionSummary } from '../components/CloudConnectionEdit';
+import {
+    CloudConnectionDeleteDialog,
+    CloudConnectionMenu,
+    withoutCloudConnection,
+} from '../components/CloudConnectionDelete';
+import { FilePreviewDialog } from '../components/FilePreviewDialog';
+import { fileIconName } from '../components/fileIcon';
+import { downloadLink } from '../components/filePreview';
+import { PendingButton } from '../components/PendingButton';
 import { workspaceButton } from '../components/workspaceButtons';
 import { S3FileDialog, S3FileMenu, S3TrashDialog, type S3FileAction } from '../components/S3FileActions';
 import { S3FolderProgress } from '../components/S3FolderProgress';
@@ -102,6 +112,8 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
     const [revision, setRevision] = useState(0);
     const [clouds, setClouds] = useState<CloudConnection[]>([]);
     const [connectionsResult, setConnectionsResult] = useState<{ revision: number; failed: boolean }>();
+    const [editingCloud, setEditingCloud] = useState<CloudConnection | null>(null);
+    const [deletingCloud, setDeletingCloud] = useState<CloudConnection | null>(null);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -120,6 +132,17 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
 
     function reloadConnections() {
         setRevision((current) => current + 1);
+    }
+
+    function cloudUpdated(updated: CloudConnection) {
+        setClouds((current) => applyCloudConnectionSummary(current, updated));
+        setEditingCloud((current) => (current && current.id === updated.id ? { ...current, ...updated } : current));
+    }
+
+    function cloudDeleted(connectionId: number) {
+        setClouds((current) => withoutCloudConnection(current, connectionId));
+        setEditingCloud((current) => (current && current.id === connectionId ? null : current));
+        setDeletingCloud((current) => (current && current.id === connectionId ? null : current));
     }
 
     const selectedCloud = clouds.find((cloud) => cloud.id === selectedID) ?? null;
@@ -193,33 +216,57 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                             <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3.5">
                                 {clouds.map((cloud) => (
                                     <li key={cloud.id} className="min-w-0">
-                                        <Card className={cardClass + ' h-full'}>
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                onPress={() => selectCloud(cloud.id)}
-                                                className="h-full min-h-20 w-full justify-start gap-2.5 rounded-workspace-panel p-3.5 text-left"
-                                            >
-                                                <ProviderIcon provider={cloud.provider} size="md" />
-                                                <span className="grid min-w-0 flex-1 gap-1 whitespace-normal">
-                                                    <span className="wrap-anywhere font-bold">
-                                                        {cloud.display_name}
+                                        <Card className={cardClass + ' p-0'}>
+                                            <div className="flex min-w-0 items-center gap-1 p-1">
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    onPress={() => selectCloud(cloud.id)}
+                                                    className="h-auto min-h-16 min-w-0 flex-1 justify-start gap-2.5 rounded-workspace-panel p-2 text-left"
+                                                >
+                                                    <ProviderIcon provider={cloud.provider} size={44} />
+                                                    <span className="grid min-w-0 flex-1 gap-1 whitespace-normal">
+                                                        <span className="wrap-anywhere font-bold">
+                                                            {cloud.display_name}
+                                                        </span>
+                                                        <span className="text-xs text-auth-muted">
+                                                            {providerNames[cloud.provider]}
+                                                        </span>
                                                     </span>
-                                                    <span className="text-xs text-auth-muted">
-                                                        {providerNames[cloud.provider]}
-                                                    </span>
-                                                </span>
-                                                <WorkspaceIcon
-                                                    name="chevron"
-                                                    className="size-4 shrink-0 text-auth-muted"
+                                                </Button>
+                                                <CloudConnectionMenu
+                                                    connection={cloud}
+                                                    theme={theme}
+                                                    onEdit={() => setEditingCloud(cloud)}
+                                                    onDelete={() => setDeletingCloud(cloud)}
                                                 />
-                                            </Button>
+                                            </div>
                                         </Card>
                                     </li>
                                 ))}
                             </ul>
                         )}
                     </section>
+                )}
+                {editingCloud && (
+                    <CloudConnectionEditDialog
+                        key={editingCloud.id}
+                        connection={editingCloud}
+                        open
+                        theme={theme}
+                        onClose={() => setEditingCloud(null)}
+                        onUpdated={cloudUpdated}
+                    />
+                )}
+                {deletingCloud && (
+                    <CloudConnectionDeleteDialog
+                        key={deletingCloud.id}
+                        connection={deletingCloud}
+                        open
+                        theme={theme}
+                        onClose={() => setDeletingCloud(null)}
+                        onDeleted={cloudDeleted}
+                    />
                 )}
             </div>
         </WorkspaceLayout>
@@ -253,6 +300,7 @@ function CloudBrowser({
     const [result, setResult] = useState<{ request: string; resource: Resource<ItemPage> }>();
     const [saving, setSaving] = useState(false);
     const [actionError, setActionError] = useState(false);
+    const [previewID, setPreviewID] = useState<number | null>(null);
     const parent = folders.at(-1)?.id ?? null;
     const after = cursors.at(-1) ?? null;
     const request = JSON.stringify([parent, after, attempt]);
@@ -283,6 +331,7 @@ function CloudBrowser({
     ];
     const targetID = Number(params.get('file'));
     const selectedFile = items.find((item) => item.id === targetID);
+    const previewFile = items.find((item) => item.id === previewID) ?? null;
     const fileAction =
         rawAction === 'rename' || rawAction === 'move' || rawAction === 'trash' || rawAction === 'permanent'
             ? rawAction
@@ -291,6 +340,7 @@ function CloudBrowser({
     const date = new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
     const breadcrumbs = [{ id: null, name: t('workspace.rootFolder') }, ...folders];
     const canWrite = status === 'active' && provider === 's3';
+    const showFileMenu = canWrite || (status === 'active' && visible.some((item) => item.kind === 'file'));
     const refresh = useCallback(() => setAttempt((current) => current + 1), []);
     const completeFolderOperation = useCallback(
         (operationID: number) => {
@@ -322,6 +372,7 @@ function CloudBrowser({
     }
 
     function changeFolder(next: typeof folders) {
+        setPreviewID(null);
         const updated = new URLSearchParams();
         if (view === 'grid') updated.set('view', view);
         router.get(routeWithQuery(cloudPath(id, next.at(-1)?.id), updated), {}, { preserveState: true });
@@ -389,12 +440,14 @@ function CloudBrowser({
     }
 
     function fileMenu(item: CloudItem) {
-        if (!canWrite) return null;
+        const download = status === 'active' ? downloadLink(id, item) : null;
+        if (!download && !canWrite) return null;
         return (
             <S3FileMenu
                 file={item}
                 theme={theme}
-                onAction={(action: S3FileAction) => updateURL({ action, file: String(item.id) })}
+                download={download}
+                onAction={canWrite ? (action: S3FileAction) => updateURL({ action, file: String(item.id) }) : undefined}
             />
         );
     }
@@ -415,14 +468,15 @@ function CloudBrowser({
             );
         if (status === 'active')
             return (
-                <a
-                    href={`/clouds/${id}/items/${item.id}/download`}
-                    aria-label={t('workspace.downloadFile', { name: item.name })}
+                <button
+                    type="button"
+                    onClick={() => setPreviewID(item.id)}
+                    aria-label={t('filePreview.open', { name: item.name })}
                     className={linkStyle}
                 >
                     {icon}
                     {name}
-                </a>
+                </button>
             );
         return (
             <span className={style}>
@@ -452,6 +506,7 @@ function CloudBrowser({
                             className={fileOutline}
                             onPress={() => updateURL({ action: 'bin', file: null })}
                         >
+                            <WorkspaceIcon name="trash" />
                             {t('fileManagement.bin')}
                         </Button>
                     )}
@@ -553,7 +608,7 @@ function CloudBrowser({
                         </ol>
                     </nav>
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-auth border border-auth-divider bg-auth-bg px-2.5 sm:min-w-48">
+                        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-auth border border-auth-divider bg-auth-bg px-2.5 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-auth-focus focus-within:outline-solid sm:min-w-48">
                             <WorkspaceIcon name="search" className="size-4 shrink-0 text-auth-muted" />
                             <input
                                 type="search"
@@ -561,7 +616,7 @@ function CloudBrowser({
                                 placeholder={t('workspace.searchPage')}
                                 value={query}
                                 onChange={(event) => updateURL({ q: event.target.value.slice(0, 200) }, true)}
-                                className="h-9 w-full min-w-0 bg-transparent text-xs"
+                                className="h-9 w-full min-w-0 bg-transparent text-xs outline-none"
                             />
                         </label>
                         <div className="flex shrink-0 gap-0.5 rounded-auth border border-auth-divider p-0.5">
@@ -608,7 +663,7 @@ function CloudBrowser({
                                     <th scope="col" className="hidden px-3 py-3 sm:table-cell">
                                         {t('workspace.fileSize')}
                                     </th>
-                                    {canWrite && (
+                                    {showFileMenu && (
                                         <th scope="col" className="w-12">
                                             <span className="sr-only">{t('fileManagement.column')}</span>
                                         </th>
@@ -626,14 +681,14 @@ function CloudBrowser({
                                         </th>
                                         <td className="hidden px-3 text-auth-muted sm:table-cell">{fileDate(item)}</td>
                                         <td className="hidden px-3 text-auth-muted sm:table-cell">{fileSize(item)}</td>
-                                        {canWrite && <td className="pr-2">{fileMenu(item)}</td>}
+                                        {showFileMenu && <td className="pr-2">{fileMenu(item)}</td>}
                                     </tr>
                                 ))}
                             </tbody>
                         </table>
                     </div>
                 ) : (
-                    <ul className="grid grid-cols-2 gap-2 border-t border-auth-divider pt-4 md:grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] lg:gap-3">
+                    <ul className="grid grid-cols-2 gap-2 border-t border-auth-divider pt-4 md:grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] lg:gap-3">
                         {visible.map((item) => (
                             <li
                                 key={item.id}
@@ -699,6 +754,9 @@ function CloudBrowser({
                     canRestore={canWrite}
                 />
             )}
+            {previewFile && status === 'active' && (
+                <FilePreviewDialog connection={id} file={previewFile} theme={theme} close={() => setPreviewID(null)} />
+            )}
             <Modal
                 isOpen={action !== null}
                 onOpenChange={(open) => {
@@ -745,13 +803,13 @@ function CloudBrowser({
                                     >
                                         {t('profile.cancel')}
                                     </Button>
-                                    <Button
+                                    <PendingButton
                                         type="submit"
                                         isPending={saving}
                                         className="bg-auth-accent text-auth-on-accent"
                                     >
                                         {t(action === 'folder' ? 'workspace.newFolder' : 'workspace.upload')}
-                                    </Button>
+                                    </PendingButton>
                                 </Modal.Footer>
                             </Form>
                         </Modal.Dialog>
@@ -765,18 +823,18 @@ function CloudBrowser({
 const fileOutline = workspaceButton.secondary;
 
 function FileBadge({ item }: { item: CloudItem }) {
-    const ext = item.name.split('.').at(-1)?.toLowerCase();
+    const icon = fileIconName(item.name, item.kind);
     const style =
-        item.kind === 'folder'
+        icon === 'folder'
             ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-            : ext === 'pdf'
+            : icon === 'pdf'
               ? 'bg-orange-500/15 text-orange-700 dark:text-orange-300'
-              : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext ?? '')
+              : icon === 'image'
                 ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
                 : 'bg-blue-500/15 text-blue-700 dark:text-blue-300';
     return (
         <span className={'grid size-9 shrink-0 place-items-center rounded-auth ' + style}>
-            <WorkspaceIcon name={item.kind === 'folder' ? 'folder' : 'file'} />
+            <WorkspaceIcon name={icon} />
         </span>
     );
 }

@@ -18,6 +18,7 @@
         "@heroui/styles": "^3.2.8",
         "@inertiajs/react": "^3.8.0",
         "@inertiajs/vite": "^3.8.0",
+        "@ngotuananh2101/react-file-preview": "file:../file-preview",
         "@tailwindcss/vite": "^4.3.3",
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",

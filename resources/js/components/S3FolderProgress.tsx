@@ -1,3 +1,4 @@
+import { Button } from '@heroui/react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { visibleOperations } from './folderOperation';
@@ -24,6 +25,11 @@ const errors = [
     'failure',
 ] as const;
 
+export function operationForDisplay(operation: Operation | null, dismissedID: number | null): Operation | null {
+    if (!operation || operation.state === 'done' || operation.id === dismissedID) return null;
+    return operation;
+}
+
 export function S3FolderProgress({
     connection,
     revision,
@@ -35,8 +41,8 @@ export function S3FolderProgress({
     ignoredID?: number | null;
     onComplete: (operationID: number) => void;
 }) {
-    const { t } = useTranslation();
     const [operation, setOperation] = useState<Operation | null>(null);
+    const [dismissedID, setDismissedID] = useState<number | null>(null);
     const last = useRef<Operation | undefined>(undefined);
     useEffect(() => {
         const ctrl = new AbortController();
@@ -70,7 +76,13 @@ export function S3FolderProgress({
             clearTimeout(timer);
         };
     }, [connection, revision, ignoredID, onComplete]);
-    if (!operation) return null;
+    const shown = operationForDisplay(operation, dismissedID);
+    if (!shown) return null;
+    return <FolderProgressNotice operation={shown} onClose={() => setDismissedID(shown.id)} />;
+}
+
+export function FolderProgressNotice({ operation, onClose }: { operation: Operation; onClose: () => void }) {
+    const { t } = useTranslation();
     const operationError = errors.find((code) => code === operation.error_code) ?? 'failure';
     const phaseLabel = operation.phase === 'copying' || operation.phase === 'removing' ? operation.phase : 'preparing';
     return (
@@ -104,7 +116,18 @@ export function S3FolderProgress({
                 </div>
             )}
             {(operation.state === 'partial' || operation.state === 'failed') && (
-                <p className="text-danger">{t(`fileManagement.error.${operationError}`)}</p>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                    <p className="text-danger">{t(`fileManagement.error.${operationError}`)}</p>
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        aria-label={t('fileManagement.close')}
+                        onPress={onClose}
+                        className="h-auto min-w-0 px-2 py-1 text-auth-muted"
+                    >
+                        {t('fileManagement.close')}
+                    </Button>
+                </div>
             )}
         </div>
     );

@@ -1,6 +1,7 @@
 import { Button, FieldError, Form, Input, Label, Modal, Radio, RadioGroup, TextField } from '@heroui/react';
 import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PendingButton } from './PendingButton';
 import {
     ProviderIcon,
     WorkspaceIcon,
@@ -329,14 +330,14 @@ function Actions({
             >
                 {secondary}
             </Button>
-            <Button
+            <PendingButton
                 type={onPrimary ? 'button' : 'submit'}
                 onPress={onPrimary}
                 isPending={pending}
                 className={solidButton}
             >
                 {primary} {!pending && <WorkspaceIcon name="forward" />}
-            </Button>
+            </PendingButton>
         </div>
     );
 }

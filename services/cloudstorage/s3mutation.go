@@ -259,10 +259,7 @@ func (c *S3Client) listS3VersionEntries(ctx context.Context, key string, tree bo
 			return nil, ErrS3Versions
 		}
 		decode := func(s string) (string, error) {
-			if page.Encoding == "url" {
-				return url.PathUnescape(s)
-			}
-			return s, nil
+			return s3DecodeListingValue(page.Encoding == "url", s)
 		}
 		for _, v := range append(page.Versions, page.Markers...) {
 			decoded, err := decode(v.Key)

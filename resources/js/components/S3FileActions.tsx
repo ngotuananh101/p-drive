@@ -8,6 +8,7 @@ import {
     retryableActionError,
     type FolderOperationResult,
 } from './folderOperation';
+import { PendingButton } from './PendingButton';
 import { WorkspaceIcon } from './workspace';
 import { workspaceButton } from './workspaceButtons';
 
@@ -102,12 +103,15 @@ export function S3FileMenu({
     file,
     theme,
     onAction,
+    download,
 }: {
     file: FileEntry;
     theme: Theme;
-    onAction: (action: S3FileAction) => void;
+    onAction?: (action: S3FileAction) => void;
+    download?: { href: string; download: string } | null;
 }) {
     const { t } = useTranslation();
+    if (!download && !onAction) return null;
     return (
         <Dropdown>
             <Dropdown.Trigger
@@ -118,16 +122,27 @@ export function S3FileMenu({
             </Dropdown.Trigger>
             <Dropdown.Popover placement="bottom end" data-theme={theme} data-auth-theme={theme} className={popover}>
                 <Dropdown.Menu aria-label={t('fileManagement.actions', { name: file.name })}>
-                    {actions.map((action) => (
+                    {download && (
                         <Dropdown.Item
-                            key={action}
-                            id={action}
-                            onAction={() => onAction(action)}
-                            className={itemClass + (action === 'permanent' ? ' text-danger' : '')}
+                            id="download"
+                            href={download.href}
+                            download={download.download}
+                            className={itemClass}
                         >
-                            {t(`fileManagement.${action}`)}
+                            {t('fileManagement.download')}
                         </Dropdown.Item>
-                    ))}
+                    )}
+                    {onAction &&
+                        actions.map((action) => (
+                            <Dropdown.Item
+                                key={action}
+                                id={action}
+                                onAction={() => onAction(action)}
+                                className={itemClass + (action === 'permanent' ? ' text-danger' : '')}
+                            >
+                                {t(`fileManagement.${action}`)}
+                            </Dropdown.Item>
+                        ))}
                 </Dropdown.Menu>
             </Dropdown.Popover>
         </Dropdown>
@@ -335,11 +350,7 @@ export function S3FileDialog({
                                     </TextField>
                                 )}
                                 {job && (
-                                    <div role="status" className="flex items-center gap-2 text-sm text-auth-muted">
-                                        <span
-                                            aria-hidden="true"
-                                            className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-auth-divider border-t-auth-accent motion-reduce:animate-none"
-                                        />
+                                    <div role="status" className="text-sm text-auth-muted">
                                         <span>{t(`fileManagement.job.${job}`)}</span>
                                     </div>
                                 )}
@@ -398,7 +409,7 @@ export function S3FileDialog({
                                 >
                                     {t(unknownOutcome ? 'fileManagement.close' : 'profile.cancel')}
                                 </Button>
-                                <Button
+                                <PendingButton
                                     type="submit"
                                     variant={action === 'permanent' || action === 'trash' ? 'danger' : 'primary'}
                                     className={
@@ -410,7 +421,7 @@ export function S3FileDialog({
                                     isDisabled={unknownOutcome || (action === 'permanent' && confirm !== file.name)}
                                 >
                                     {t(`fileManagement.${action}`)}
-                                </Button>
+                                </PendingButton>
                             </Modal.Footer>
                         </Form>
                     </Modal.Dialog>
@@ -760,9 +771,9 @@ export function S3TrashDialog({
                                             {t(`fileManagement.error.${error}`)}
                                         </p>
                                     )}
-                                    <Button type="submit" className={workspaceButton.primary} isPending={saving}>
+                                    <PendingButton type="submit" className={workspaceButton.primary} isPending={saving}>
                                         {t('fileManagement.restore')}
-                                    </Button>
+                                    </PendingButton>
                                 </Form>
                             )}
                         </Modal.Body>

@@ -165,13 +165,9 @@ func (c *S3Client) treeObjects(ctx context.Context, prefix string, one bool) ([]
 			return nil, ErrS3TreeListing
 		}
 		for _, obj := range page.Contents {
-			key := obj.Key
-			if page.Encoding == "url" {
-				var err error
-				key, err = url.PathUnescape(key)
-				if err != nil {
-					return nil, ErrS3TreeListing
-				}
+			key, err := s3DecodeListingValue(page.Encoding == "url", obj.Key)
+			if err != nil {
+				return nil, ErrS3TreeListing
 			}
 			suffix, ok := strings.CutPrefix(key, prefix)
 			if !ok || len(key) > s3RemoteMaxKey || seen[key] || obj.Size == nil || *obj.Size < 0 || obj.ETag == "" || (suffix != "" && !s3RemoteValidKey(suffix)) {

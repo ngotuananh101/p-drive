@@ -14,6 +14,11 @@ This is a full-stack Laravel for Go application with an Inertia + React + TypeSc
 - Use the subagent-driven workflow for implementation. Prefer `ponta/code` with `medium` reasoning; use `high` for difficult tasks and fall back to `medium` if unsupported.
 - Keep Superpowers design and plan documents local under the ignored `docs/` directory; do not force-add them. The approval, scope, and database policies still apply to every workflow step and every subagent.
 
+## Test-server deployment
+
+- The user grants standing approval to deploy verified feature updates to the existing pDrive test server on `0.0.0.0:8000` after implementation, tests, and independent review. Deploy automatically and verify the running release before reporting completion. Frontend-only updates should not restart the backend or worker.
+- This approval is for the existing test server only. It does not authorize database writes or migrations, live S3 mutations, dependency installation/downloads, or production deployment.
+
 ## Mandatory database policy
 
 - Never create, provision, start, or use a separate database, instance, or cluster for this project, including temporary, disposable, isolated, embedded, containerized, or test databases. Do not run automatic test setup that creates or clones a database (including via Laravel's database refresh helpers).

@@ -130,6 +130,43 @@ const icons = {
         </>
     ),
     file: <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7M8 14h8m-8 3h6" />,
+    pdf: (
+        <>
+            <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7" />
+            <path d="M9 17v-4h2a2 2 0 0 1 0 4H9" />
+        </>
+    ),
+    word: (
+        <>
+            <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7" />
+            <path d="m8.5 13 1.25 4 1.25-3 1.25 3 1.25-4" />
+        </>
+    ),
+    excel: (
+        <>
+            <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7" />
+            <path d="M8 12h8v7H8Zm8 2.3H8m8 2.4H8M10.7 12v7m2.6 0v-7" />
+        </>
+    ),
+    powerpoint: (
+        <>
+            <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7" />
+            <path d="M9 17v-3m3 3v-5m3 5v-2" />
+        </>
+    ),
+    video: (
+        <>
+            <rect x="3" y="5" width="18" height="14" rx="2" />
+            <path d="m10 9.5 5 2.5-5 2.5Z" />
+        </>
+    ),
+    audio: (
+        <>
+            <path d="M10 19V8l7-4v9m-7-3h7" />
+            <circle cx="7.5" cy="19" r="2.5" />
+        </>
+    ),
+    code: <path d="m9 7-5 5 5 5m6-10 5 5-5 5" />,
     image: (
         <>
             <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -140,11 +177,24 @@ const icons = {
     archive: (
         <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7M9 4v2m2 0v2m-2 0v2m2 0v2m-2 0v2m0 0h3v4H9Z" />
     ),
+    trash: (
+        <>
+            <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6M14 11v6" />
+        </>
+    ),
     more: (
         <>
             <circle cx="5" cy="12" r="1" />
             <circle cx="12" cy="12" r="1" />
             <circle cx="19" cy="12" r="1" />
+        </>
+    ),
+    moreVertical: (
+        <>
+            <circle cx="12" cy="5" r="1" />
+            <circle cx="12" cy="12" r="1" />
+            <circle cx="12" cy="19" r="1" />
         </>
     ),
 } satisfies Record<string, ReactNode>;

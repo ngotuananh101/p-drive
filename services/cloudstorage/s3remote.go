@@ -168,14 +168,20 @@ type s3ListResult struct {
 	} `xml:"CommonPrefixes"`
 }
 
+// s3DecodeListingValue reverses encoding-type=url for keys and prefixes. S3
+// providers encode those fields as form values, where "+" is a space and a
+// literal "+" is "%2B". Opaque tokens never pass through this decoding.
+func s3DecodeListingValue(encoded bool, value string) (string, error) {
+	if !encoded {
+		return value, nil
+	}
+	return url.QueryUnescape(value)
+}
+
 func s3ListEntry(parent Ref, raw string, encoded, prefix bool) (S3Entry, bool) {
-	key := raw
-	if encoded {
-		var err error
-		key, err = url.PathUnescape(raw)
-		if err != nil {
-			return S3Entry{}, false
-		}
+	key, err := s3DecodeListingValue(encoded, raw)
+	if err != nil {
+		return S3Entry{}, false
 	}
 	if !s3RemoteValidKey(key) {
 		return S3Entry{}, false
