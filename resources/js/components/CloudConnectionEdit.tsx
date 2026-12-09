@@ -73,8 +73,6 @@ export type CloudEditLoadState =
 export type CloudEditRotationState = 'available' | 'temporary' | 'inactive' | 'unreadable' | 'unavailable' | 'none';
 
 const providers: CloudProvider[] = ['google', 'onedrive', 'dropbox', 's3'];
-const inputClass =
-    'w-full rounded-auth border border-auth-border bg-auth-surface text-xs text-auth-text placeholder:text-auth-muted';
 const fieldClass = 'min-w-0 gap-1.5';
 const noticeClass = 'text-xs text-auth-muted';
 const errorClass = 'text-xs text-danger';
@@ -424,7 +422,12 @@ export function CloudEditForm({
                             {t(loadMessage(loadState.error))}
                         </p>
                         <div>
-                            <Button type="button" variant="secondary" onPress={onReload}>
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                onPress={onReload}
+                                className="pdrive-button pdrive-button--secondary"
+                            >
                                 {t('cloudEdit.reload')}
                             </Button>
                         </div>
@@ -436,7 +439,12 @@ export function CloudEditForm({
                             {t('cloudEdit.loadError')}
                         </p>
                         <div>
-                            <Button type="button" variant="secondary" onPress={onReload}>
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                onPress={onReload}
+                                className="pdrive-button pdrive-button--secondary"
+                            >
                                 {t('cloudEdit.reload')}
                             </Button>
                         </div>
@@ -454,7 +462,7 @@ export function CloudEditForm({
                             className={fieldClass}
                         >
                             <Label className="text-xs font-bold">{t('cloudEdit.name')}</Label>
-                            <Input id="cloud-edit-name" autoComplete="off" maxLength={100} className={inputClass} />
+                            <Input id="cloud-edit-name" autoComplete="off" maxLength={100} className="pdrive-input" />
                             {session.fieldError === 'name' && (
                                 <FieldError className={errorClass}>{t('cloudEdit.nameInvalid')}</FieldError>
                             )}
@@ -486,7 +494,7 @@ export function CloudEditForm({
                                         id="cloud-edit-current-access-key"
                                         readOnly
                                         autoComplete="off"
-                                        className={inputClass}
+                                        className="pdrive-input"
                                     />
                                 </TextField>
 
@@ -511,7 +519,7 @@ export function CloudEditForm({
                                                 <Input
                                                     id="cloud-edit-access-key"
                                                     autoComplete="off"
-                                                    className={inputClass}
+                                                    className="pdrive-input"
                                                 />
                                                 {session.fieldError === 'access_key' && (
                                                     <FieldError className={errorClass}>
@@ -534,7 +542,7 @@ export function CloudEditForm({
                                                     id="cloud-edit-secret-key"
                                                     type="password"
                                                     autoComplete="off"
-                                                    className={inputClass}
+                                                    className="pdrive-input"
                                                 />
                                                 {session.fieldError === 'secret_key' && (
                                                     <FieldError className={errorClass}>
@@ -577,7 +585,13 @@ export function CloudEditForm({
                 )}
             </div>
             <div className="flex flex-wrap justify-end gap-2 border-t border-auth-divider px-4 py-4 sm:px-6">
-                <Button type="button" variant="secondary" isDisabled={pending} onPress={onClose}>
+                <Button
+                    type="button"
+                    variant="secondary"
+                    isDisabled={pending}
+                    onPress={onClose}
+                    className="pdrive-button pdrive-button--secondary"
+                >
                     {t('cloudEdit.cancel')}
                 </Button>
                 {ready && (
@@ -585,7 +599,7 @@ export function CloudEditForm({
                         type="submit"
                         isPending={pending}
                         isDisabled={pending || !details.revision}
-                        className="bg-auth-accent text-auth-on-accent"
+                        className="pdrive-button pdrive-button--primary"
                     >
                         {t(pending ? 'cloudEdit.saving' : 'cloudEdit.save')}
                     </PendingButton>
@@ -771,7 +785,7 @@ export function CloudConnectionEditDialog({
                                 aria-label={t('cloudEdit.cancel')}
                                 isDisabled={pending}
                                 onPress={close}
-                                className="size-9 min-w-0 text-auth-muted"
+                                className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--dense"
                             >
                                 <WorkspaceIcon name="close" />
                             </Button>

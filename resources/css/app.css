@@ -124,3 +124,323 @@
         --auth-provider-orange-text: #ffc08c;
     }
 }
+
+/*
+ * Shared opt-in controls.
+ *
+ * Reference: the Connect Cloud trigger/solid/outline buttons and the cloud file
+ * filter in Home.tsx. Geometry is the reference 40px height and rounded-auth;
+ * colours and surfaces come from the shared auth tokens so light and dark stay
+ * on the same contract.
+ *
+ * These are class-based component styles, not element overrides: HeroUI keeps
+ * its own primitives and behaviour, and Tailwind utilities in the later
+ * utilities layer can still override size, width and spacing per call site.
+ * HeroUI exposes hover/focus/disabled as data attributes, so the state rules
+ * below handle both native pseudo-classes and those attributes.
+ *
+ * Radius is read from --auth-radius, the token the reference `rounded-auth`
+ * utility inlines, and never from the --radius-auth theme alias: the alias is
+ * declared on :root as var(--auth-radius), but --auth-radius only exists on
+ * [data-auth-theme], so the alias computes to the guaranteed-invalid value at
+ * the root, inherits that invalid value, and leaves border-radius at its 0
+ * initial value (square controls).
+ */
+@layer components {
+    .pdrive-button {
+        --pdrive-button-height: 2.5rem;
+        --pdrive-button-padding: 1rem;
+
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        width: fit-content;
+        max-width: 100%;
+        height: var(--pdrive-button-height, 2.5rem);
+        padding-inline: var(--pdrive-button-padding, 1rem);
+        border: 1px solid transparent;
+        border-radius: var(--auth-radius);
+        background-color: var(--auth-surface);
+        color: var(--auth-text);
+        font-size: 0.75rem;
+        line-height: 1rem;
+        font-weight: 600;
+        white-space: nowrap;
+        text-decoration: none;
+        cursor: pointer;
+        transition:
+            background-color 100ms ease-out,
+            border-color 100ms ease-out,
+            color 100ms ease-out;
+    }
+
+    .pdrive-button--primary {
+        background-color: var(--auth-accent);
+        color: var(--auth-on-accent);
+        font-weight: 700;
+    }
+
+    .pdrive-button--primary:is(:hover, [data-hovered='true']) {
+        background-color: var(--auth-accent-hover);
+    }
+
+    .pdrive-button--secondary {
+        border-color: var(--auth-border);
+        background-color: var(--auth-surface);
+        color: var(--auth-text);
+    }
+
+    .pdrive-button--secondary:is(:hover, [data-hovered='true']) {
+        background-color: var(--auth-bg);
+    }
+
+    .pdrive-button--danger {
+        background-color: var(--danger);
+        color: var(--danger-foreground);
+    }
+
+    .pdrive-button--danger:is(:hover, [data-hovered='true']) {
+        background-color: var(--danger-hover);
+    }
+
+    .pdrive-button--ghost {
+        border-color: transparent;
+        background-color: transparent;
+        color: var(--auth-muted);
+    }
+
+    .pdrive-button--ghost:is(:hover, [data-hovered='true']) {
+        background-color: var(--auth-bg);
+        color: var(--auth-text);
+    }
+
+    .pdrive-button--text {
+        height: auto;
+        padding-inline: 0;
+        border-color: transparent;
+        background-color: transparent;
+        color: var(--auth-accent);
+        font-size: 0.875rem;
+        line-height: 1.25rem;
+    }
+
+    .pdrive-button--dense {
+        --pdrive-button-height: 2.25rem;
+        --pdrive-button-padding: 0.75rem;
+    }
+
+    .pdrive-button--compact {
+        --pdrive-button-height: 2rem;
+        --pdrive-button-padding: 0.625rem;
+    }
+
+    .pdrive-button--icon {
+        width: var(--pdrive-button-height);
+        min-width: var(--pdrive-button-height);
+        padding-inline: 0;
+        gap: 0;
+    }
+
+    .pdrive-button--block {
+        width: 100%;
+    }
+
+    .pdrive-button--start {
+        justify-content: flex-start;
+        text-align: left;
+    }
+
+    /*
+     * HeroUI's .button focus rule has an extra class-level selector, so a single
+     * class cannot win the cascade. Doubling the class keeps the reference
+     * outline authoritative while leaving Tailwind focus utilities usable.
+     */
+    .pdrive-button.pdrive-button:focus-visible,
+    .pdrive-button[data-focus-visible='true'] {
+        outline: 2px solid var(--auth-focus);
+        outline-offset: 2px;
+        box-shadow: none;
+    }
+
+    .pdrive-button:is(:disabled, [aria-disabled='true'], [data-disabled='true']) {
+        opacity: var(--disabled-opacity, 0.5);
+        cursor: not-allowed;
+    }
+
+    .pdrive-button[aria-disabled='true'] {
+        pointer-events: none;
+    }
+
+    .pdrive-field {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-width: 0;
+        min-height: 2.5rem;
+        padding-inline: 0.75rem;
+        border: 1px solid var(--auth-divider);
+        border-radius: var(--auth-radius);
+        background-color: var(--auth-bg);
+        color: var(--auth-text);
+        font-size: 0.75rem;
+        line-height: 1rem;
+        transition: border-color 100ms ease-out;
+    }
+
+    .pdrive-field:focus-within,
+    .pdrive-field[data-focus-within='true'] {
+        outline: 2px solid var(--auth-focus);
+        outline-offset: 2px;
+        outline-style: solid;
+    }
+
+    .pdrive-field--compact {
+        min-height: 2.25rem;
+        padding-inline: 0.625rem;
+    }
+
+    .pdrive-field--block {
+        width: 100%;
+    }
+
+    .pdrive-field--invalid,
+    .pdrive-field[data-invalid='true'],
+    .pdrive-field[aria-invalid='true'],
+    .pdrive-field:has([data-invalid='true']),
+    .pdrive-field:has([aria-invalid='true']) {
+        border-color: var(--danger);
+    }
+
+    .pdrive-field--invalid:focus-within,
+    .pdrive-field--invalid[data-focus-within='true'],
+    .pdrive-field[data-invalid='true']:focus-within,
+    .pdrive-field[data-invalid='true'][data-focus-within='true'],
+    .pdrive-field[aria-invalid='true']:focus-within,
+    .pdrive-field[aria-invalid='true'][data-focus-within='true'],
+    .pdrive-field:has([data-invalid='true']):focus-within,
+    .pdrive-field:has([data-invalid='true'])[data-focus-within='true'],
+    .pdrive-field:has([aria-invalid='true']):focus-within,
+    .pdrive-field:has([aria-invalid='true'])[data-focus-within='true'] {
+        outline-color: var(--danger);
+    }
+
+    .pdrive-field:has(:disabled),
+    .pdrive-field[data-disabled='true'] {
+        opacity: var(--disabled-opacity, 0.5);
+        cursor: not-allowed;
+    }
+
+    /*
+     * The grouped field owns the only focus ring. The repeated .pdrive-field
+     * class raises this reset above HeroUI's .input focus/invalid rules
+     * (specificity 0,3,1 > 0,3,0). Hover and invalid-focus also need the state
+     * reset below because HeroUI reaches 0,4,0 for :hover and 0,3,0 for
+     * [data-invalid]:focus; the four-class state selector is 0,5,1.
+     */
+    .pdrive-field.pdrive-field.pdrive-field :is(input, textarea, select) {
+        flex: 1;
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        background-color: transparent;
+        color: inherit;
+        font: inherit;
+        outline: none;
+        box-shadow: none;
+    }
+
+    .pdrive-field.pdrive-field.pdrive-field.pdrive-field :is(input, textarea, select):hover,
+    .pdrive-field.pdrive-field.pdrive-field.pdrive-field :is(input, textarea, select):focus,
+    .pdrive-field.pdrive-field.pdrive-field.pdrive-field :is(input, textarea, select):focus-visible,
+    .pdrive-field.pdrive-field.pdrive-field.pdrive-field :is(input, textarea, select)[data-hovered='true'],
+    .pdrive-field.pdrive-field.pdrive-field.pdrive-field :is(input, textarea, select)[data-focused='true'],
+    .pdrive-field.pdrive-field.pdrive-field.pdrive-field :is(input, textarea, select)[data-focus-visible='true'],
+    .pdrive-field.pdrive-field.pdrive-field.pdrive-field :is(input, textarea, select)[data-invalid='true'],
+    .pdrive-field.pdrive-field.pdrive-field.pdrive-field :is(input, textarea, select)[aria-invalid='true'] {
+        border: 0;
+        background-color: transparent;
+        outline: none;
+        box-shadow: none;
+    }
+
+    .pdrive-field.pdrive-field :is(input, textarea, select)::placeholder {
+        color: var(--auth-muted);
+    }
+
+    .pdrive-input {
+        --input-bg: var(--auth-bg);
+        --input-bg-hover: var(--auth-bg);
+        --input-bg-focus: var(--auth-bg);
+
+        width: 100%;
+        min-height: 2.5rem;
+        padding-inline: 0.75rem;
+        padding-block: 0.5rem;
+        border: 1px solid var(--auth-border);
+        border-radius: var(--auth-radius);
+        background-color: var(--auth-bg);
+        color: var(--auth-text);
+        font-size: 0.75rem;
+        line-height: 1rem;
+        outline: none;
+        box-shadow: none;
+        transition: border-color 100ms ease-out;
+    }
+
+    .pdrive-input::placeholder {
+        color: var(--auth-muted);
+    }
+
+    /*
+     * HeroUI's hover rules reach 0,4,0 and .input--secondary's hover 0,4,0 too;
+     * the four-class selector below is 0,5,0 so the neutral field surface wins.
+     * Invalid fields keep the danger border while hovered (0,6,0).
+     */
+    .pdrive-input.pdrive-input.pdrive-input.pdrive-input:is(:hover, [data-hovered='true']) {
+        border-color: var(--auth-border);
+        background-color: var(--auth-bg);
+        box-shadow: none;
+    }
+
+    .pdrive-input.pdrive-input.pdrive-input.pdrive-input[data-invalid='true']:hover,
+    .pdrive-input.pdrive-input.pdrive-input.pdrive-input[data-invalid='true'][data-hovered='true'],
+    .pdrive-input.pdrive-input.pdrive-input.pdrive-input[aria-invalid='true']:hover,
+    .pdrive-input.pdrive-input.pdrive-input.pdrive-input[aria-invalid='true'][data-hovered='true'],
+    .pdrive-input.pdrive-input.pdrive-input.pdrive-input--invalid:hover,
+    .pdrive-input.pdrive-input.pdrive-input.pdrive-input--invalid[data-hovered='true'] {
+        border-color: var(--danger);
+        background-color: var(--auth-bg);
+        box-shadow: none;
+    }
+
+    .pdrive-input:is(:focus, :focus-visible),
+    .pdrive-input:is([data-focused='true'], [data-focus-visible='true']) {
+        border-color: var(--auth-border);
+        outline: 2px solid var(--auth-focus);
+        outline-offset: 2px;
+        box-shadow: none;
+    }
+
+    .pdrive-input--invalid,
+    .pdrive-input:is([data-invalid='true'], [aria-invalid='true']) {
+        border-color: var(--danger);
+    }
+
+    .pdrive-input.pdrive-input.pdrive-input:is([data-invalid='true'], [aria-invalid='true']):focus,
+    .pdrive-input.pdrive-input.pdrive-input:is([data-invalid='true'], [aria-invalid='true']):focus-visible,
+    .pdrive-input.pdrive-input.pdrive-input:is([data-invalid='true'], [aria-invalid='true'])[data-focused='true'],
+    .pdrive-input.pdrive-input.pdrive-input:is([data-invalid='true'], [aria-invalid='true'])[data-focus-visible='true'],
+    .pdrive-input.pdrive-input.pdrive-input--invalid:focus,
+    .pdrive-input.pdrive-input.pdrive-input--invalid:focus-visible,
+    .pdrive-input.pdrive-input.pdrive-input--invalid[data-focused='true'],
+    .pdrive-input.pdrive-input.pdrive-input--invalid[data-focus-visible='true'] {
+        outline-color: var(--danger);
+        box-shadow: none;
+    }
+
+    .pdrive-input:is(:disabled, [disabled], [aria-disabled='true'], [data-disabled='true']) {
+        opacity: var(--disabled-opacity, 0.5);
+        cursor: not-allowed;
+    }
+}

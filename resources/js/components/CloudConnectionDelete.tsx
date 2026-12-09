@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PendingButton } from './PendingButton';
 import { WorkspaceIcon, type CloudConnection } from './workspace';
-import { workspaceButton } from './workspaceButtons';
 
 export type CloudDeleteErrorCode =
     | 'name_mismatch'
@@ -35,8 +34,6 @@ const errorMessages = {
     invalid: 'cloudDelete.invalid',
     request: 'cloudDelete.requestFailed',
 } as const satisfies Record<CloudDeleteErrorCode, string>;
-const inputClass =
-    'w-full rounded-auth border border-auth-border bg-auth-surface text-xs text-auth-text placeholder:text-auth-muted';
 const errorClass = 'text-xs text-danger';
 const noticeClass = 'text-xs text-auth-muted';
 const popover = 'rounded-workspace-panel border border-auth-divider bg-auth-surface text-auth-text';
@@ -130,7 +127,7 @@ export function CloudConnectionMenu({
         <Dropdown>
             <Dropdown.Trigger
                 aria-label={label}
-                className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-workspace-inset text-auth-muted hover:bg-auth-bg hover:text-auth-text focus-visible:outline-2 focus-visible:outline-auth-focus"
+                className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--compact"
             >
                 <WorkspaceIcon name="moreVertical" />
             </Dropdown.Trigger>
@@ -187,7 +184,7 @@ export function CloudConnectionDeleteForm({
                     className="min-w-0 gap-1.5"
                 >
                     <Label className="text-xs font-bold">{t('cloudDelete.confirmLabel')}</Label>
-                    <Input id="cloud-delete-name" autoComplete="off" className={inputClass} />
+                    <Input id="cloud-delete-name" autoComplete="off" className="pdrive-input" />
                 </TextField>
                 {error && (
                     <p role="alert" className={errorClass}>
@@ -196,7 +193,13 @@ export function CloudConnectionDeleteForm({
                 )}
             </div>
             <div className="flex flex-wrap justify-end gap-2 border-t border-auth-divider px-4 py-4 sm:px-6">
-                <Button type="button" variant="secondary" isDisabled={pending} onPress={onClose}>
+                <Button
+                    type="button"
+                    variant="secondary"
+                    isDisabled={pending}
+                    onPress={onClose}
+                    className="pdrive-button pdrive-button--secondary"
+                >
                     {t('cloudDelete.cancel')}
                 </Button>
                 <PendingButton
@@ -204,7 +207,7 @@ export function CloudConnectionDeleteForm({
                     variant="danger"
                     isPending={pending}
                     isDisabled={pending || !matches}
-                    className={workspaceButton.danger}
+                    className="pdrive-button pdrive-button--danger"
                 >
                     {t(pending ? 'cloudDelete.deleting' : 'cloudDelete.delete')}
                 </PendingButton>
@@ -303,7 +306,7 @@ export function CloudConnectionDeleteDialog({
                                 aria-label={t('cloudDelete.cancel')}
                                 isDisabled={pending}
                                 onPress={close}
-                                className="size-9 min-w-0 text-auth-muted"
+                                className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--dense"
                             >
                                 <WorkspaceIcon name="close" />
                             </Button>

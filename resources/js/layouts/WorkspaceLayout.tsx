@@ -24,14 +24,6 @@ interface SidebarProps extends Pick<WorkspaceLayoutProps, 'clouds' | 'selectedCl
     closeControl?: ReactNode;
 }
 
-const focusClasses =
-    'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus focus-visible:outline-solid';
-const iconButtonClasses =
-    'h-9 w-auto min-w-9 cursor-pointer gap-1.5 rounded-auth px-2 text-xs font-bold text-auth-muted hover:bg-auth-accent-soft hover:text-auth-text focus-visible:ring-0 focus-visible:ring-offset-0 ' +
-    focusClasses;
-const navRowClasses =
-    'flex min-h-[43px] w-full items-center justify-start gap-3 rounded-auth px-3 text-sm font-semibold';
-
 function Wordmark({ compact = false }: { compact?: boolean }) {
     return (
         <span className="flex items-center gap-2.5 text-[22px] font-bold tracking-[-0.035em]">
@@ -120,12 +112,8 @@ function WorkspaceSidebar({ clouds, selectedCloud, onSelectCloud, t, onNavigate,
 
 function navClasses(current: boolean) {
     return (
-        navRowClasses +
-        ' ' +
-        focusClasses +
-        (current
-            ? ' bg-auth-accent-soft text-auth-accent'
-            : ' text-auth-muted hover:bg-auth-accent-soft hover:text-auth-text')
+        'pdrive-button pdrive-button--ghost pdrive-button--start pdrive-button--block min-h-[43px] gap-3 px-3 text-sm' +
+        (current ? ' bg-auth-accent-soft text-auth-accent' : ' hover:bg-auth-accent-soft hover:text-auth-text')
     );
 }
 
@@ -168,7 +156,7 @@ export function WorkspaceLayout({
                             <Drawer.Trigger
                                 type="button"
                                 aria-label={t('workspace.openNavigation')}
-                                className={iconButtonClasses + ' -ml-2 grid place-items-center'}
+                                className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--dense -ml-2 grid place-items-center hover:bg-auth-accent-soft hover:text-auth-text"
                             >
                                 <WorkspaceIcon name="menu" className="size-5" />
                             </Drawer.Trigger>
@@ -188,7 +176,7 @@ export function WorkspaceLayout({
                                             closeControl={
                                                 <Drawer.CloseTrigger
                                                     aria-label={t('workspace.closeNavigation')}
-                                                    className={iconButtonClasses + ' static grid place-items-center'}
+                                                    className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--dense static grid place-items-center hover:bg-auth-accent-soft hover:text-auth-text"
                                                 >
                                                     <WorkspaceIcon name="close" className="size-5" />
                                                 </Drawer.CloseTrigger>
@@ -214,16 +202,13 @@ export function WorkspaceLayout({
                             dark={theme === 'dark'}
                             label={t(theme === 'light' ? 'common.dark' : 'common.light')}
                             onPress={toggleTheme}
-                            className={iconButtonClasses}
+                            className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--dense hover:bg-auth-accent-soft hover:text-auth-text"
                         />
                         <LanguageToggle
                             language={language}
                             label={t('common.switchLanguage')}
                             onPress={toggleLanguage}
-                            className={
-                                iconButtonClasses +
-                                ' gap-1 pr-2.5 after:size-1.5 after:rotate-45 after:border-r after:border-b after:border-current [&>svg]:hidden'
-                            }
+                            className="pdrive-button pdrive-button--ghost pdrive-button--dense gap-1 pl-2 pr-2.5 after:size-1.5 after:rotate-45 after:border-r after:border-b after:border-current [&>svg]:hidden hover:bg-auth-accent-soft hover:text-auth-text"
                         />
                         <AccountMenu name={owner.name} theme={theme} onLogout={onLogout} loggingOut={loggingOut} />
                     </div>

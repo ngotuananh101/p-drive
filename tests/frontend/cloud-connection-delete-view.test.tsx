@@ -137,9 +137,10 @@ test('keeps the shared ellipsis trigger geometry with a cloud-only vertical glyp
     expect(markup).not.toContain('circle cx="19" cy="12"');
 
     const fileTrigger = s3Actions.slice(
-        s3Actions.indexOf('className="grid size-8 shrink-0 cursor-pointer'),
-        s3Actions.indexOf('<WorkspaceIcon name="more"'),
+        s3Actions.indexOf('className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--compact"'),
+        s3Actions.indexOf('<WorkspaceIcon name="more" />'),
     );
+    expect(fileTrigger).toContain('pdrive-button');
     expect(menuSource).toContain(fileTrigger.trim());
     expect(menuSource).toContain('id="edit"');
     expect(menuSource).toContain('onAction={onEdit}');

@@ -10,7 +10,6 @@ import {
 } from './folderOperation';
 import { PendingButton } from './PendingButton';
 import { WorkspaceIcon } from './workspace';
-import { workspaceButton } from './workspaceButtons';
 
 export type S3FileAction = 'rename' | 'move' | 'trash' | 'permanent';
 type FileEntry = { id: number; name: string; kind?: 'file' | 'folder' };
@@ -116,7 +115,7 @@ export function S3FileMenu({
         <Dropdown>
             <Dropdown.Trigger
                 aria-label={t('fileManagement.actions', { name: file.name })}
-                className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-workspace-inset text-auth-muted hover:bg-auth-bg hover:text-auth-text focus-visible:outline-2 focus-visible:outline-auth-focus"
+                className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--compact"
             >
                 <WorkspaceIcon name="more" />
             </Dropdown.Trigger>
@@ -346,7 +345,7 @@ export function S3FileDialog({
                                 {action === 'rename' && (
                                     <TextField value={name} onChange={setName} isRequired isReadOnly={saving}>
                                         <Label>{t('fileManagement.newName')}</Label>
-                                        <Input maxLength={1024} />
+                                        <Input maxLength={1024} className="pdrive-input" />
                                     </TextField>
                                 )}
                                 {job && (
@@ -380,7 +379,7 @@ export function S3FileDialog({
                                                         : 'fileManagement.confirmName',
                                                 )}
                                             </Label>
-                                            <Input autoComplete="off" />
+                                            <Input autoComplete="off" className="pdrive-input" />
                                         </TextField>
                                     </>
                                 )}
@@ -403,7 +402,7 @@ export function S3FileDialog({
                                 <Button
                                     type="button"
                                     variant="secondary"
-                                    className={workspaceButton.secondary}
+                                    className="pdrive-button pdrive-button--secondary"
                                     isDisabled={saving}
                                     onPress={close}
                                 >
@@ -414,8 +413,8 @@ export function S3FileDialog({
                                     variant={action === 'permanent' || action === 'trash' ? 'danger' : 'primary'}
                                     className={
                                         action === 'permanent' || action === 'trash'
-                                            ? workspaceButton.danger
-                                            : workspaceButton.primary
+                                            ? 'pdrive-button pdrive-button--danger'
+                                            : 'pdrive-button pdrive-button--primary'
                                     }
                                     isPending={saving}
                                     isDisabled={unknownOutcome || (action === 'permanent' && confirm !== file.name)}
@@ -456,7 +455,7 @@ function FolderPicker({
                     isDisabled={disabled}
                     onPress={() => select([])}
                     aria-current={!parent ? 'location' : undefined}
-                    className={workspaceButton.ghost + ' h-8 min-w-0 shrink-0 px-2'}
+                    className="pdrive-button pdrive-button--ghost pdrive-button--compact min-w-0 shrink-0 px-2"
                 >
                     <WorkspaceIcon name="home" />
                     {t('workspace.rootFolder')}
@@ -469,7 +468,7 @@ function FolderPicker({
                             isDisabled={disabled}
                             onPress={() => select(path.slice(0, index + 1))}
                             aria-current={index === path.length - 1 ? 'location' : undefined}
-                            className={workspaceButton.ghost + ' h-8 min-w-0 max-w-40 px-2'}
+                            className="pdrive-button pdrive-button--ghost pdrive-button--compact min-w-0 max-w-40 shrink-0 px-2"
                         >
                             <span className="truncate">{entry.name}</span>
                         </Button>
@@ -574,7 +573,7 @@ function FolderColumn({
                                 onPress={() => onPick(entry)}
                                 aria-current={selected?.id === entry.id ? 'true' : undefined}
                                 className={
-                                    'h-9 w-full min-w-0 justify-start gap-2 rounded-workspace-inset px-2 text-xs ' +
+                                    'pdrive-button pdrive-button--ghost pdrive-button--compact pdrive-button--start pdrive-button--block h-9 min-w-0 gap-2 px-2 text-xs ' +
                                     (selected?.id === entry.id
                                         ? 'bg-auth-accent-soft text-auth-accent'
                                         : 'text-auth-text hover:bg-auth-surface')
@@ -601,7 +600,7 @@ function FolderColumn({
                             setResult(undefined);
                             setRetry((value) => value + 1);
                         }}
-                        className={workspaceButton.ghost}
+                        className="pdrive-button pdrive-button--ghost"
                     >
                         {t('workspace.retry')}
                     </Button>
@@ -610,7 +609,7 @@ function FolderColumn({
                         variant="ghost"
                         isDisabled={disabled}
                         onPress={() => setCursor(result.next)}
-                        className={workspaceButton.ghost}
+                        className="pdrive-button pdrive-button--ghost"
                     >
                         {t('workspace.nextPage')}
                     </Button>
@@ -720,7 +719,7 @@ export function S3TrashDialog({
                                             </div>
                                             <Button
                                                 variant="ghost"
-                                                className={workspaceButton.ghost}
+                                                className="pdrive-button pdrive-button--ghost"
                                                 isDisabled={
                                                     !canRestore ||
                                                     (entry.folder && entry.state !== 'trashed') ||
@@ -742,7 +741,7 @@ export function S3TrashDialog({
                                 {after !== null && (
                                     <Button
                                         variant="ghost"
-                                        className={workspaceButton.ghost}
+                                        className="pdrive-button pdrive-button--ghost"
                                         isDisabled={saving}
                                         onPress={() => setAfter(null)}
                                     >
@@ -752,7 +751,7 @@ export function S3TrashDialog({
                                 {page?.next_after != null && (
                                     <Button
                                         variant="ghost"
-                                        className={workspaceButton.ghost}
+                                        className="pdrive-button pdrive-button--ghost"
                                         isDisabled={saving}
                                         onPress={() => setAfter(page.next_after)}
                                     >
@@ -764,14 +763,18 @@ export function S3TrashDialog({
                                 <Form onSubmit={restore} key={selected.id} className="w-full gap-3">
                                     <TextField name="name" defaultValue={selected.name} isRequired isReadOnly={saving}>
                                         <Label>{t('fileManagement.restoreName')}</Label>
-                                        <Input maxLength={1024} />
+                                        <Input maxLength={1024} className="pdrive-input" />
                                     </TextField>
                                     {error && (
                                         <p role="alert" className="text-sm text-danger">
                                             {t(`fileManagement.error.${error}`)}
                                         </p>
                                     )}
-                                    <PendingButton type="submit" className={workspaceButton.primary} isPending={saving}>
+                                    <PendingButton
+                                        type="submit"
+                                        className="pdrive-button pdrive-button--primary"
+                                        isPending={saving}
+                                    >
                                         {t('fileManagement.restore')}
                                     </PendingButton>
                                 </Form>
@@ -780,7 +783,7 @@ export function S3TrashDialog({
                         <Modal.Footer>
                             <Button
                                 variant="secondary"
-                                className={workspaceButton.secondary}
+                                className="pdrive-button pdrive-button--secondary"
                                 onPress={close}
                                 isDisabled={saving}
                             >

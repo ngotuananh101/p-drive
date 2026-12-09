@@ -120,8 +120,7 @@ test('groups file actions and keeps an accessible icon-only close separate on er
     expect(group.indexOf('>Try again<')).toBeLessThan(group.indexOf('>Download<'));
 
     const downloadTag = openingTag(group, 'href="/clouds/7/items/11/download"');
-    expect(downloadTag).toContain('border-auth-divider');
-    expect(downloadTag).toContain('bg-auth-surface');
+    expect(downloadTag).toContain('pdrive-button pdrive-button--secondary pdrive-button--compact');
     expect(group).toContain('min-w-0');
     expect(group).toContain('flex-wrap');
     expect(group).toContain('col-span-2');
@@ -150,8 +149,7 @@ test('keeps state-dependent actions in the group and closes for every preview st
     expect(readyGroup.indexOf('>Download<')).toBeLessThan(readyGroup.indexOf('>Open in new tab<'));
 
     const openTag = openingTag(readyGroup, 'href="/c/7/items/11/viewer"');
-    expect(openTag).toContain('border-auth-divider');
-    expect(openTag).toContain('bg-auth-surface');
+    expect(openTag).toContain('pdrive-button pdrive-button--secondary pdrive-button--compact');
     expect(openTag).toContain('target="_blank"');
     expect(openTag).toContain('rel="noopener noreferrer"');
     expect(ready).toContain('data-preview-close');

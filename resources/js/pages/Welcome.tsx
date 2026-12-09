@@ -30,17 +30,17 @@ export default function Welcome({ signedIn }: Props) {
                         language={language}
                         label={t('common.switchLanguage')}
                         onPress={toggleLanguage}
-                        className="h-10 rounded-full border border-auth-border bg-auth-surface px-3 text-auth-text data-[hovered]:bg-auth-accent-soft focus-visible:outline-auth-focus"
+                        className="pdrive-button pdrive-button--secondary rounded-full px-3 hover:bg-auth-accent-soft"
                     />
                     <ThemeToggle
                         dark={theme === 'dark'}
                         label={t(theme === 'dark' ? 'common.light' : 'common.dark')}
                         onPress={toggleTheme}
-                        className="size-10 rounded-full border border-auth-border bg-auth-surface text-auth-text data-[hovered]:bg-auth-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus"
+                        className="pdrive-button pdrive-button--secondary pdrive-button--icon rounded-full hover:bg-auth-accent-soft"
                     />
                     <InertiaLink
                         href={signedIn ? '/home' : '/login'}
-                        className="button button--primary rounded-full bg-auth-accent px-5 text-auth-on-accent hover:bg-auth-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus"
+                        className="pdrive-button pdrive-button--primary rounded-full px-5"
                     >
                         {t(signedIn ? 'common.openApp' : 'common.signIn')}
                     </InertiaLink>

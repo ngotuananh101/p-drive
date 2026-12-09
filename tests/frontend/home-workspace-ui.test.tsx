@@ -60,38 +60,49 @@ test('keeps the connections grid unchanged', () => {
     expect(home).toContain('grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3.5');
 });
 
-test('shows auth-focus around the whole filter control while its input is focused', () => {
+test('groups the filter into the shared field that owns the whole-field focus ring', () => {
     const { wrapper } = filterField();
 
-    for (const token of [
-        'focus-within:outline-2',
-        'focus-within:outline-offset-2',
-        'focus-within:outline-auth-focus',
-        'focus-within:outline-solid',
-    ]) {
+    for (const token of ['pdrive-field', 'pdrive-field--compact', 'pdrive-field--block']) {
         expect(wrapper).toContain(token);
     }
-    expect(wrapper).toContain('rounded-auth');
+    for (const token of ['min-w-0', 'flex-1', 'sm:min-w-48']) {
+        expect(wrapper).toContain(token);
+    }
+    expect(wrapper).not.toContain('focus-within:outline-2');
 });
 
-test('keeps the filter input outline-free without changing dimensions, label or query binding', () => {
-    const { wrapper, input, field } = filterField();
+test('keeps the filter input reset scoped while preserving its dimensions, label and query binding', () => {
+    const { input, field } = filterField();
 
-    expect(input).toContain('outline-none');
     expect(input).toContain('type="search"');
     expect(input).toContain("aria-label={t('workspace.searchPage')}");
     expect(input).toContain('value={query}');
     expect(input).toContain('updateURL({ q: event.target.value.slice(0, 200) }, true)');
-    for (const token of ['h-9', 'w-full', 'min-w-0', 'bg-transparent', 'text-xs']) {
+    for (const token of ['w-full', 'min-w-0']) {
         expect(input).toContain(token);
+    }
+    for (const token of ['h-9', 'bg-transparent', 'text-xs', 'outline-none']) {
+        expect(input).not.toContain(token);
     }
     expect(input).not.toContain('disabled');
     expect(input).not.toContain('tabIndex');
-
-    for (const token of ['min-w-0', 'flex-1', 'px-2.5', 'sm:min-w-48']) {
-        expect(wrapper).toContain(token);
-    }
     expect(field).toContain('<WorkspaceIcon name="search"');
+});
+
+test('keeps the list/grid switch in its own 36px segmented container instead of the shared field', () => {
+    const start = home.indexOf("'pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--compact '");
+    expect(start).toBeGreaterThan(-1);
+    const containerStart = home.lastIndexOf('<div className="', start);
+    expect(containerStart).toBeGreaterThan(-1);
+    const container = home.slice(containerStart, home.indexOf('>', containerStart) + 1);
+
+    // 36px matches the compact grouped field beside it, and keeping the container outside
+    // the field contract means the pressed segment stays visible and only it draws focus.
+    expect(container).toContain('h-9');
+    expect(container).toContain('rounded-auth border border-auth-divider');
+    expect(container).not.toContain('pdrive-field');
+    expect(container).not.toContain('focus-within');
 });
 
 test('uses one file-style menu for edit and local delete instead of a footer edit button', () => {

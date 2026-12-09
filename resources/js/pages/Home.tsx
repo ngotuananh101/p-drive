@@ -12,10 +12,10 @@ import { FilePreviewDialog } from '../components/FilePreviewDialog';
 import { fileIconName } from '../components/fileIcon';
 import { downloadLink } from '../components/filePreview';
 import { PendingButton } from '../components/PendingButton';
-import { workspaceButton } from '../components/workspaceButtons';
 import { S3FileDialog, S3FileMenu, S3TrashDialog, type S3FileAction } from '../components/S3FileActions';
 import { S3FolderProgress } from '../components/S3FolderProgress';
 import { type CloudConnection, ProviderIcon, WorkspaceIcon, providerNames } from '../components/workspace';
+import { OverviewCards, RecentFiles, type OverviewState } from '../components/workspaceOverview';
 import { useLogout } from '../hooks/useLogout';
 import { useTheme } from '../hooks/useTheme';
 import { useAppLanguage } from '../i18n';
@@ -45,7 +45,7 @@ type ItemPage = { items: CloudItem[] | null; next_after: Cursor };
 type Resource<T> = { data: T; failed: false } | { failed: true };
 
 const cardClass = 'min-w-0 rounded-workspace-panel border border-auth-divider bg-auth-surface text-auth-text shadow-sm';
-const textButton = 'h-auto min-w-0 px-2 py-1.5 text-sm text-auth-accent';
+const textButton = 'pdrive-button pdrive-button--text min-w-0 px-2 py-1.5';
 
 async function getJSON<T>(url: string, options: RequestInit): Promise<T> {
     const headers = new Headers(options.headers);
@@ -148,6 +148,7 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
     const selectedCloud = clouds.find((cloud) => cloud.id === selectedID) ?? null;
     const loading = connectionsResult?.revision !== revision;
     const failed = !loading && connectionsResult.failed;
+    const overviewState: OverviewState = loading ? 'loading' : failed ? 'failed' : 'ready';
 
     return (
         <WorkspaceLayout
@@ -185,6 +186,7 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                     </header>
                 )}
 
+                {selectedID === null && <OverviewCards clouds={clouds} state={overviewState} />}
                 {failed && <LoadError message={t('workspace.connectionsError')} onRetry={reloadConnections} />}
                 {selectedCloud ? (
                     <CloudBrowser
@@ -201,7 +203,12 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                         />
                     )
                 ) : (
-                    <section aria-labelledby="workspace-clouds-title" className="grid gap-3" aria-busy={loading}>
+                    <section
+                        id="workspace-clouds"
+                        aria-labelledby="workspace-clouds-title"
+                        className="grid scroll-mt-24 gap-3"
+                        aria-busy={loading}
+                    >
                         <header className="grid gap-1.5">
                             <h2 id="workspace-clouds-title" className="text-lg font-medium">
                                 {t('workspace.clouds')}
@@ -216,13 +223,13 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                             <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3.5">
                                 {clouds.map((cloud) => (
                                     <li key={cloud.id} className="min-w-0">
-                                        <Card className={cardClass + ' p-0'}>
+                                        <Card className={cardClass + ' h-full p-0'}>
                                             <div className="flex min-w-0 items-center gap-1 p-1">
                                                 <Button
                                                     type="button"
                                                     variant="ghost"
                                                     onPress={() => selectCloud(cloud.id)}
-                                                    className="h-auto min-h-16 min-w-0 flex-1 justify-start gap-2.5 rounded-workspace-panel p-2 text-left"
+                                                    className="pdrive-button pdrive-button--ghost pdrive-button--start pdrive-button--block h-auto min-h-16 min-w-0 flex-1 gap-2.5 rounded-workspace-panel p-2 text-auth-text"
                                                 >
                                                     <ProviderIcon provider={cloud.provider} size={44} />
                                                     <span className="grid min-w-0 flex-1 gap-1 whitespace-normal">
@@ -248,6 +255,7 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                         )}
                     </section>
                 )}
+                {selectedID === null && <RecentFiles />}
                 {editingCloud && (
                     <CloudConnectionEditDialog
                         key={editingCloud.id}
@@ -458,7 +466,8 @@ function CloudBrowser({
         const style =
             'flex min-w-0 items-center gap-2.5 text-left text-auth-text ' + (stacked ? 'flex-col items-start' : '');
         const linkStyle =
-            style + ' rounded-workspace-inset hover:underline focus-visible:outline-2 focus-visible:outline-auth-focus';
+            'pdrive-button pdrive-button--text pdrive-button--start min-w-0 gap-2.5 text-xs text-auth-text whitespace-normal hover:underline' +
+            (stacked ? ' flex-col items-start' : '');
         if (item.kind === 'folder')
             return (
                 <button type="button" onClick={() => changeFolder([...folders, item])} className={linkStyle}>
@@ -496,14 +505,19 @@ function CloudBrowser({
                     <h1 className="text-3xl leading-tight font-bold tracking-tight wrap-anywhere">{name}</h1>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                    <Button variant="secondary" onPress={refresh} isDisabled={!resource} className={fileOutline}>
+                    <Button
+                        variant="secondary"
+                        onPress={refresh}
+                        isDisabled={!resource}
+                        className="pdrive-button pdrive-button--secondary"
+                    >
                         <WorkspaceIcon name="refresh" />
                         {t('workspace.refreshFolder')}
                     </Button>
                     {provider === 's3' && (
                         <Button
                             variant="secondary"
-                            className={fileOutline}
+                            className="pdrive-button pdrive-button--secondary"
                             onPress={() => updateURL({ action: 'bin', file: null })}
                         >
                             <WorkspaceIcon name="trash" />
@@ -512,11 +526,18 @@ function CloudBrowser({
                     )}
                     {canWrite && (
                         <>
-                            <Button variant="secondary" onPress={() => openAction('folder')} className={fileOutline}>
+                            <Button
+                                variant="secondary"
+                                onPress={() => openAction('folder')}
+                                className="pdrive-button pdrive-button--secondary"
+                            >
                                 <WorkspaceIcon name="folderPlus" />
                                 {t('workspace.newFolder')}
                             </Button>
-                            <Button onPress={() => openAction('upload')} className={workspaceButton.primary}>
+                            <Button
+                                onPress={() => openAction('upload')}
+                                className="pdrive-button pdrive-button--primary"
+                            >
                                 <WorkspaceIcon name="upload" />
                                 {t('workspace.upload')}
                             </Button>
@@ -545,7 +566,7 @@ function CloudBrowser({
                                             <Dropdown>
                                                 <Dropdown.Trigger
                                                     aria-label={t('workspace.hiddenFolders')}
-                                                    className="grid size-8 cursor-pointer place-items-center rounded-workspace-inset text-auth-muted hover:bg-auth-bg hover:text-auth-text focus-visible:outline-2 focus-visible:outline-auth-focus"
+                                                    className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--compact"
                                                 >
                                                     …
                                                 </Dropdown.Trigger>
@@ -608,7 +629,7 @@ function CloudBrowser({
                         </ol>
                     </nav>
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-auth border border-auth-divider bg-auth-bg px-2.5 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-auth-focus focus-within:outline-solid sm:min-w-48">
+                        <label className="pdrive-field pdrive-field--compact pdrive-field--block min-w-0 flex-1 sm:min-w-48">
                             <WorkspaceIcon name="search" className="size-4 shrink-0 text-auth-muted" />
                             <input
                                 type="search"
@@ -616,10 +637,10 @@ function CloudBrowser({
                                 placeholder={t('workspace.searchPage')}
                                 value={query}
                                 onChange={(event) => updateURL({ q: event.target.value.slice(0, 200) }, true)}
-                                className="h-9 w-full min-w-0 bg-transparent text-xs outline-none"
+                                className="w-full min-w-0"
                             />
                         </label>
-                        <div className="flex shrink-0 gap-0.5 rounded-auth border border-auth-divider p-0.5">
+                        <div className="flex h-9 shrink-0 items-center gap-0.5 rounded-auth border border-auth-divider p-0.5">
                             {(['list', 'grid'] as const).map((mode) => (
                                 <Button
                                     key={mode}
@@ -629,8 +650,8 @@ function CloudBrowser({
                                     aria-label={t(mode === 'list' ? 'workspace.listView' : 'workspace.gridView')}
                                     onPress={() => updateURL({ view: mode === 'grid' ? mode : null })}
                                     className={
-                                        'size-8 min-w-0 rounded-workspace-inset ' +
-                                        (view === mode ? 'bg-auth-bg text-auth-text' : 'text-auth-muted')
+                                        'pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--compact ' +
+                                        (view === mode ? 'bg-auth-bg text-auth-text' : '')
                                     }
                                 >
                                     <WorkspaceIcon name={mode === 'list' ? 'list' : 'grid'} />
@@ -780,7 +801,7 @@ function CloudBrowser({
                                     {action === 'folder' ? (
                                         <TextField name="name" isRequired>
                                             <Label>{t('workspace.folderName')}</Label>
-                                            <Input maxLength={255} />
+                                            <Input maxLength={255} className="pdrive-input" />
                                         </TextField>
                                     ) : (
                                         <label className="grid gap-2 text-sm">
@@ -800,13 +821,14 @@ function CloudBrowser({
                                         variant="secondary"
                                         onPress={() => closeAction()}
                                         isDisabled={saving}
+                                        className="pdrive-button pdrive-button--secondary"
                                     >
                                         {t('profile.cancel')}
                                     </Button>
                                     <PendingButton
                                         type="submit"
                                         isPending={saving}
-                                        className="bg-auth-accent text-auth-on-accent"
+                                        className="pdrive-button pdrive-button--primary"
                                     >
                                         {t(action === 'folder' ? 'workspace.newFolder' : 'workspace.upload')}
                                     </PendingButton>
@@ -819,8 +841,6 @@ function CloudBrowser({
         </section>
     );
 }
-
-const fileOutline = workspaceButton.secondary;
 
 function FileBadge({ item }: { item: CloudItem }) {
     const icon = fileIconName(item.name, item.kind);

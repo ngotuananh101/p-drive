@@ -136,7 +136,7 @@ export function AccountMenu({ name, theme, onLogout, loggingOut }: Props) {
                                         }}
                                     >
                                         <Label>{t('profile.name')}</Label>
-                                        <Input autoComplete="name" />
+                                        <Input className="pdrive-input" autoComplete="name" />
                                         <FieldError className="text-sm text-auth-accent">
                                             {t('profile.invalidName')}
                                         </FieldError>
@@ -148,13 +148,14 @@ export function AccountMenu({ name, theme, onLogout, loggingOut }: Props) {
                                         variant="secondary"
                                         isDisabled={saving}
                                         onPress={() => setEditing(false)}
+                                        className="pdrive-button pdrive-button--secondary"
                                     >
                                         {t('profile.cancel')}
                                     </Button>
                                     <PendingButton
                                         type="submit"
                                         isPending={saving}
-                                        className="bg-auth-accent text-auth-on-accent"
+                                        className="pdrive-button pdrive-button--primary"
                                     >
                                         {t('profile.save')}
                                     </PendingButton>

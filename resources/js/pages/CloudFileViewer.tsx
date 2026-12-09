@@ -48,7 +48,12 @@ export default function CloudFileViewer({
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
                     {preview.status === 'error' && (
-                        <Button size="sm" variant="secondary" onPress={() => setAttempt((value) => value + 1)}>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="pdrive-button pdrive-button--secondary pdrive-button--compact"
+                            onPress={() => setAttempt((value) => value + 1)}
+                        >
                             {t('filePreview.retry')}
                         </Button>
                     )}
@@ -57,7 +62,7 @@ export default function CloudFileViewer({
                             href={download.href}
                             download={download.download}
                             aria-label={t('workspace.downloadFile', { name: download.download })}
-                            className="inline-flex h-8 items-center justify-center rounded-auth border border-auth-divider bg-auth-surface px-2.5 text-xs font-semibold whitespace-nowrap text-auth-text hover:bg-auth-bg"
+                            className="pdrive-button pdrive-button--secondary pdrive-button--compact"
                         >
                             {t('filePreview.download')}
                         </a>
@@ -66,10 +71,11 @@ export default function CloudFileViewer({
                         dark={theme === 'dark'}
                         label={t(theme === 'light' ? 'common.dark' : 'common.light')}
                         onPress={toggleTheme}
+                        className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--compact"
                     />
                     <Link
                         href={`/c/${connection}`}
-                        className="inline-flex h-8 items-center justify-center rounded-auth px-2 text-xs font-semibold whitespace-nowrap text-auth-accent hover:underline"
+                        className="pdrive-button pdrive-button--text h-8 px-2 text-xs hover:underline"
                     >
                         {t('filePreview.close')}
                     </Link>

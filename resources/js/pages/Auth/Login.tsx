@@ -16,12 +16,7 @@ interface Props {
 
 type ErrorKey = 'failed' | 'invalid' | 'rate' | 'expired' | 'googleFailed' | 'invalidEmail' | 'invalidCode';
 
-const focusOutline =
-    'focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus focus-visible:outline-solid';
-const inputClass = `min-h-11.5 rounded-auth border border-auth-border bg-auth-bg px-3.25 text-sm text-auth-text shadow-none placeholder:text-auth-subtle focus:ring-0 ${focusOutline}`;
 const labelClass = 'text-[13px] font-bold text-auth-text';
-const actionClass = `min-h-12.5 gap-2 rounded-auth text-[13px] font-bold ${focusOutline}`;
-const providerActionClass = `${actionClass} border border-auth-border bg-auth-bg text-auth-text enabled:hover:bg-auth-panel disabled:opacity-67`;
 
 export default function Login(props: Props) {
     return (
@@ -168,7 +163,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                         <Label className={labelClass}>{t('login.email')}</Label>
                         <Input
                             fullWidth
-                            className={inputClass}
+                            className="pdrive-input min-h-11.5"
                             autoComplete="email"
                             placeholder="ban@example.com"
                             maxLength={254}
@@ -191,7 +186,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                         <Label className={labelClass}>{t('login.code')}</Label>
                         <Input
                             fullWidth
-                            className={`${inputClass} tracking-[0.35em] tabular-nums`}
+                            className="pdrive-input min-h-11.5 tracking-[0.35em] tabular-nums"
                             autoFocus
                             inputMode="numeric"
                             autoComplete="one-time-code"
@@ -205,7 +200,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                 <PendingButton
                     type="submit"
                     fullWidth
-                    className={`${actionClass} bg-auth-accent text-auth-on-accent enabled:hover:bg-auth-accent-hover`}
+                    className="pdrive-button pdrive-button--primary min-h-12.5 w-full gap-2"
                     isPending={busy === 'form'}
                     isDisabled={!!busy && busy !== 'form'}
                 >
@@ -222,7 +217,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                             type="button"
                             variant="secondary"
                             fullWidth
-                            className={providerActionClass}
+                            className="pdrive-button pdrive-button--secondary min-h-12.5 w-full gap-2 hover:bg-auth-panel"
                             onPress={passkey}
                             isPending={busy === 'passkey'}
                             isDisabled={!passkeyReady || (!!busy && busy !== 'passkey')}
@@ -240,7 +235,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                                 type="button"
                                 variant="secondary"
                                 fullWidth
-                                className={providerActionClass}
+                                className="pdrive-button pdrive-button--secondary min-h-12.5 w-full gap-2 hover:bg-auth-panel"
                                 onPress={google}
                                 isPending={busy === 'google'}
                                 isDisabled={!!busy && busy !== 'google'}
@@ -278,7 +273,7 @@ function SignIn({ googleEnabled, passkeyEnabled, stage: initialStage, googleErro
                     type="button"
                     variant="ghost"
                     fullWidth
-                    className={`mt-3 bg-transparent text-auth-muted enabled:hover:bg-auth-panel ${focusOutline}`}
+                    className="pdrive-button pdrive-button--ghost w-full mt-3 hover:bg-auth-panel"
                     isDisabled={!!busy}
                     onPress={() => {
                         setStage('email');

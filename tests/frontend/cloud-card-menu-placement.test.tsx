@@ -185,7 +185,16 @@ test('removes the HeroUI card padding that wrapped the whole cloud card row', ()
 
     const { cardTag } = cardRow();
     expect(cardTag).toMatch(/cardClass \+ '[^']*\bp-0\b/);
-    expect(cardTag).not.toContain('h-full');
+});
+
+test('keeps cloud cards equal height in a grid row without stretching their contents', () => {
+    const { cardTag, rowClass, browseClass } = cardRow();
+
+    // `h-full` fills the stretched grid cell so a wrapped name does not leave ragged bottoms;
+    // the inner row and browse button must not carry their own stretch, which is what padded the card.
+    expect(cardTag).toContain('h-full');
+    expect(classTokens(rowClass)).not.toContain('h-full');
+    expect(classTokens(browseClass)).not.toContain('h-full');
 });
 
 test('keeps a short-name cloud card between 72 and 80 pixels tall', () => {
@@ -227,6 +236,8 @@ test('keeps the menu trigger hit area and right alignment inside the compact row
 
     expect(classTokens(rowClass)).toContain('items-center');
     expect(classTokens(rowClass)).toContain('gap-1');
-    expect(triggerSource).toContain('size-8');
+    // The shared icon modifier derives the 32px hit area from the compact size.
+    expect(triggerSource).toContain('pdrive-button--icon');
+    expect(triggerSource).toContain('pdrive-button--compact');
     expect(card.indexOf('<CloudConnectionMenu')).toBeGreaterThan(card.indexOf('</Button>'));
 });

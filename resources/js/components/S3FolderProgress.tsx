@@ -123,7 +123,7 @@ export function FolderProgressNotice({ operation, onClose }: { operation: Operat
                         variant="ghost"
                         aria-label={t('fileManagement.close')}
                         onPress={onClose}
-                        className="h-auto min-w-0 px-2 py-1 text-auth-muted"
+                        className="pdrive-button pdrive-button--ghost h-auto min-w-0 px-2 py-1"
                     >
                         {t('fileManagement.close')}
                     </Button>

@@ -45,9 +45,6 @@ const providers = [
     ['dropbox', 'Dropbox'],
     ['s3', 'AWS'],
 ] as const;
-const solidButton =
-    'rounded-auth bg-auth-accent px-3.5 text-xs font-bold text-auth-on-accent hover:bg-auth-accent-hover';
-const outlineButton = 'rounded-auth border border-auth-border bg-auth-surface px-3.5 text-xs font-bold text-auth-text';
 const successColor = 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
 
 export function CloudConnect({
@@ -83,10 +80,7 @@ export function CloudConnect({
                 else close();
             }}
         >
-            <Button
-                variant="secondary"
-                className="h-10 rounded-auth border border-auth-divider bg-auth-surface px-3 text-xs font-semibold text-auth-text"
-            >
+            <Button variant="secondary" className="pdrive-button pdrive-button--secondary px-3">
                 <WorkspaceIcon name="plus" /> {t('workspace.connectCloud')}
             </Button>
             <Modal.Backdrop
@@ -117,7 +111,7 @@ export function CloudConnect({
                                 aria-label={t('cloudConnect.close')}
                                 isDisabled={pending}
                                 onPress={close}
-                                className="size-9 min-w-0 text-auth-muted"
+                                className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--dense"
                             >
                                 <WorkspaceIcon name="close" />
                             </Button>
@@ -177,7 +171,7 @@ export function CloudConnect({
                                                 onPress={() => {
                                                     if (id === 's3') setStage({ step: 2 });
                                                 }}
-                                                className="h-auto min-h-[66px] w-full justify-start gap-3 rounded-auth border border-auth-divider bg-auth-surface px-3 py-2.5 text-left hover:bg-auth-bg"
+                                                className="pdrive-button pdrive-button--secondary pdrive-button--start pdrive-button--block h-auto min-h-[66px] gap-3 px-3 py-2.5"
                                             >
                                                 <ProviderBadge provider={id} />
                                                 <span className="grid flex-1 gap-0.5">
@@ -326,7 +320,7 @@ function Actions({
                 variant="secondary"
                 onPress={onSecondary}
                 isDisabled={pending}
-                className={outlineButton}
+                className="pdrive-button pdrive-button--secondary px-3.5"
             >
                 {secondary}
             </Button>
@@ -334,7 +328,7 @@ function Actions({
                 type={onPrimary ? 'button' : 'submit'}
                 onPress={onPrimary}
                 isPending={pending}
-                className={solidButton}
+                className="pdrive-button pdrive-button--primary px-3.5"
             >
                 {primary} {!pending && <WorkspaceIcon name="forward" />}
             </PendingButton>
@@ -397,12 +391,10 @@ function S3Form({
     const [addressingStyle, setAddressingStyle] = useState<'path' | 'virtual'>('virtual');
     const [endpointInvalid, setEndpointInvalid] = useState(false);
     const [error, setError] = useState<ConnectError | null>(null);
-    const inputClass =
-        'w-full rounded-auth border border-auth-border bg-auth-surface text-xs text-auth-text placeholder:text-auth-muted';
     const field = (key: 'connectionName' | 'bucket' | 'region' | 'accessKey', name: string) => (
         <TextField name={name} isRequired isReadOnly={pending} className="min-w-0 gap-1.5">
             <Label className="text-xs font-bold">{t(`cloudConnect.${key}`)}</Label>
-            <Input autoComplete="off" placeholder={t(`cloudConnect.${key}Placeholder`)} className={inputClass} />
+            <Input autoComplete="off" placeholder={t(`cloudConnect.${key}Placeholder`)} className="pdrive-input" />
         </TextField>
     );
 
@@ -520,7 +512,7 @@ function S3Form({
                         autoComplete="off"
                         inputMode="url"
                         placeholder="https://s3.example.com"
-                        className={inputClass}
+                        className="pdrive-input"
                     />
                     <FieldError className="text-xs text-danger">{t('cloudConnect.endpointInvalid')}</FieldError>
                 </TextField>
@@ -562,7 +554,7 @@ function S3Form({
                         type={showSecret ? 'text' : 'password'}
                         autoComplete="off"
                         placeholder={t('cloudConnect.secretKeyPlaceholder')}
-                        className={inputClass + ' pr-11'}
+                        className="pdrive-input pr-11"
                     />
                     <Button
                         type="button"
@@ -571,7 +563,7 @@ function S3Form({
                         variant="ghost"
                         aria-label={t(showSecret ? 'cloudConnect.hideSecret' : 'cloudConnect.showSecret')}
                         onPress={() => setShowSecret(!showSecret)}
-                        className="absolute top-1/2 right-1 size-8 min-w-0 -translate-y-1/2 text-auth-muted"
+                        className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--compact absolute top-1/2 right-1 -translate-y-1/2"
                     >
                         <WorkspaceIcon name={showSecret ? 'eyeOff' : 'eye'} />
                     </Button>
@@ -579,7 +571,7 @@ function S3Form({
             </TextField>
             <TextField name="session_token" isReadOnly={pending} className="min-w-0 gap-1.5">
                 <Label className="text-xs font-bold">{t('cloudConnect.sessionToken')}</Label>
-                <Input type="password" autoComplete="off" className={inputClass} />
+                <Input type="password" autoComplete="off" className="pdrive-input" />
             </TextField>
             <Notice security>{t('cloudConnect.s3Safety')}</Notice>
             {error && (

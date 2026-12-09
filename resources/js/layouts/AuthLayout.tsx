@@ -32,9 +32,6 @@ function Icon({ name, className }: { name: keyof typeof icons; className: string
     );
 }
 
-const toolbarButtonClasses =
-    'h-9 w-auto min-w-9 cursor-pointer gap-1.5 rounded-lg px-2 text-xs font-bold text-auth-muted data-[hovered]:bg-auth-accent-soft data-[hovered]:text-auth-text focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-auth-focus focus-visible:outline-solid';
-
 export function AuthLayout({ children }: AuthLayoutProps) {
     const { language, t, toggleLanguage } = useAppLanguage();
     const { theme, toggleTheme } = useTheme();
@@ -65,13 +62,13 @@ export function AuthLayout({ children }: AuthLayoutProps) {
                     dark={theme === 'dark'}
                     label={t(theme === 'light' ? 'common.dark' : 'common.light')}
                     onPress={toggleTheme}
-                    className={toolbarButtonClasses}
+                    className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--dense hover:bg-auth-accent-soft hover:text-auth-text"
                 />
                 <LanguageToggle
                     language={language}
                     label={t('common.switchLanguage')}
                     onPress={toggleLanguage}
-                    className={toolbarButtonClasses}
+                    className="pdrive-button pdrive-button--ghost pdrive-button--dense gap-1.5 px-2 hover:bg-auth-accent-soft hover:text-auth-text"
                 />
             </div>
 

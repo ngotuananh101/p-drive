@@ -9,8 +9,7 @@ type File = { id: number; name: string };
 
 export type { PreviewState } from './FilePreviewSurface';
 
-const headerAction =
-    'inline-flex h-8 items-center justify-center gap-1 rounded-auth border border-auth-divider bg-auth-surface px-2.5 text-xs font-semibold whitespace-nowrap text-auth-text hover:bg-auth-bg';
+const headerAction = 'pdrive-button pdrive-button--secondary pdrive-button--compact gap-1';
 
 export function PreviewActions({
     preview,
@@ -69,7 +68,7 @@ export function PreviewActions({
                     variant="ghost"
                     aria-label={t('filePreview.close')}
                     onPress={close}
-                    className="size-8 min-w-0 text-auth-muted"
+                    className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--compact"
                 >
                     <WorkspaceIcon name="close" />
                 </Button>
