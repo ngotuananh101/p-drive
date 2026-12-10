@@ -405,12 +405,15 @@ func (c *S3Client) HeadMultipartObject(ctx context.Context, key string) (S3Multi
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusOK:
-		size := strconv.FormatInt(res.ContentLength, 10)
-		if raw := strings.TrimSpace(res.Header.Get("Content-Length")); raw != "" {
-			size = raw
+		size := strings.TrimSpace(res.Header.Get("Content-Length"))
+		if size == "" {
+			if res.ContentLength <= 0 {
+				return S3MultipartObject{}, fmt.Errorf("%w: HEAD size is invalid", ErrMultipartInvalid)
+			}
+			size = strconv.FormatInt(res.ContentLength, 10)
 		}
 		parsed, err := strconv.ParseInt(size, 10, 64)
-		if err != nil || parsed < 1 {
+		if err != nil || parsed < 0 {
 			return S3MultipartObject{}, fmt.Errorf("%w: HEAD size is invalid", ErrMultipartInvalid)
 		}
 		return S3MultipartObject{
