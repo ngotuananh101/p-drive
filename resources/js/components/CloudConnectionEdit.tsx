@@ -460,6 +460,13 @@ const rotationMessages = {
     unavailable: 'cloudEdit.credentialsUnavailable',
 } as const;
 
+const rotationMessagesWithSettings = {
+    temporary: 'cloudEdit.temporaryCredentialsSettings',
+    inactive: 'cloudEdit.inactiveSettings',
+    unreadable: 'cloudEdit.credentialsUnreadableSettings',
+    unavailable: 'cloudEdit.credentialsUnavailableSettings',
+} as const;
+
 function loadMessage(error: 'request' | 'session' | 'notFound' | 'conflict') {
     return loadMessages[error];
 }
@@ -472,17 +479,31 @@ function rotationMessage(
     rotation: Exclude<CloudEditRotationState, 'available' | 'none'>,
     uploadSettingsEnabled: boolean,
 ) {
-    if (uploadSettingsEnabled && (rotation === 'unreadable' || rotation === 'unavailable')) {
-        return rotation === 'unreadable' ? 'cloudEdit.uploadSettingsUnreadable' : 'cloudEdit.uploadSettingsUnavailable';
-    }
-    return rotationMessages[rotation];
+    return uploadSettingsEnabled ? rotationMessagesWithSettings[rotation] : rotationMessages[rotation];
 }
 
-function detailsStatusMessage(status: 'unreadable' | 'unavailable', uploadSettingsEnabled: boolean) {
-    if (uploadSettingsEnabled) {
-        return status === 'unreadable' ? 'cloudEdit.uploadSettingsUnreadable' : 'cloudEdit.uploadSettingsUnavailable';
-    }
+function detailsStatusMessage(status: 'unreadable' | 'unavailable') {
     return status === 'unreadable' ? 'cloudEdit.detailsUnreadable' : 'cloudEdit.detailsUnavailable';
+}
+
+// This key is only the upload-settings failure explanation. Rotation failures
+// keep their own credential/direct-download copy and render separately.
+export function uploadSettingsBlockedMessage(
+    details: CloudEditDetails | null,
+    rotationBlocked: CloudEditSession['rotationBlocked'],
+    uploadSettingsEnabled: boolean,
+): 'cloudEdit.uploadSettingsUnreadable' | 'cloudEdit.uploadSettingsUnavailable' | null {
+    if (!uploadSettingsEnabled || !details || !cloudEditUploadSettingsBlocked(details, rotationBlocked)) {
+        return null;
+    }
+    const status =
+        details.detail_status === 'unreadable' || details.detail_status === 'unavailable'
+            ? details.detail_status
+            : rotationBlocked === 'unreadable' || rotationBlocked === 'unavailable'
+              ? rotationBlocked
+              : null;
+    if (!status) return null;
+    return status === 'unreadable' ? 'cloudEdit.uploadSettingsUnreadable' : 'cloudEdit.uploadSettingsUnavailable';
 }
 
 export function CloudEditForm({
@@ -530,6 +551,11 @@ export function CloudEditForm({
     const locked = pending || corsApplyPending;
     const settingsBlocked = uploadSettingsEnabled && cloudEditUploadSettingsBlocked(details, session.rotationBlocked);
     const settingsLocked = locked || settingsBlocked;
+    const blockedSettingsMessage = uploadSettingsBlockedMessage(
+        details,
+        session.rotationBlocked,
+        uploadSettingsEnabled,
+    );
 
     return (
         <Form onSubmit={onSubmit} autoComplete="off" className="grid w-full gap-0" aria-busy={locked}>
@@ -766,14 +792,22 @@ export function CloudEditForm({
                             </>
                         )}
 
-                        {!s3 && details.detail_status && (
+                        {!s3 && details.detail_status && !uploadSettingsEnabled && (
                             <p role="alert" className={errorClass}>
-                                {t(detailsStatusMessage(details.detail_status, uploadSettingsEnabled))}
+                                {t(detailsStatusMessage(details.detail_status))}
+                            </p>
+                        )}
+
+                        {blockedSettingsMessage && (
+                            <p role="alert" className={errorClass}>
+                                {t(blockedSettingsMessage)}
                             </p>
                         )}
 
                         {!s3 && !details.detail_status && details.provider !== 's3' && (
-                            <p className={noticeClass}>{t('cloudEdit.oauthNote')}</p>
+                            <p className={noticeClass}>
+                                {t(uploadSettingsEnabled ? 'cloudEdit.oauthNoteSettings' : 'cloudEdit.oauthNote')}
+                            </p>
                         )}
 
                         {session.formError && (

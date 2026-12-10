@@ -11,6 +11,7 @@ import {
     parseUploadLimit,
     resetBlockedUploadSettings,
     updateCloudConnection,
+    uploadSettingsBlockedMessage,
     type CloudEditDetails,
 } from '../../resources/js/components/CloudConnectionEdit';
 
@@ -392,6 +393,11 @@ type UploadSettingsLocale = {
         uploadsPending: string;
         uploadSettingsUnreadable: string;
         uploadSettingsUnavailable: string;
+        oauthNoteSettings: string;
+        temporaryCredentialsSettings: string;
+        inactiveSettings: string;
+        credentialsUnreadableSettings: string;
+        credentialsUnavailableSettings: string;
     };
 };
 
@@ -423,6 +429,16 @@ test('ships translated upload-limit and direct-upload hints in both locales', ()
             expect(blocked, language).toMatch(/upload settings|cài đặt tải lên/i);
             expect(blocked, language).toMatch(/cannot be changed|không thể thay đổi/i);
             expect(blocked, language).toMatch(/name|tên kết nối/i);
+            expect(blocked, language).not.toMatch(/direct download|tải xuống trực tiếp/i);
+        }
+        expect(copy.oauthNoteSettings, language).toMatch(/upload limit|giới hạn tải lên/i);
+        for (const capability of [copy.temporaryCredentialsSettings, copy.inactiveSettings]) {
+            expect(capability, language).toMatch(/upload settings|cài đặt tải lên/i);
+            expect(capability, language).toMatch(/direct download|tải xuống trực tiếp/i);
+        }
+        for (const credential of [copy.credentialsUnreadableSettings, copy.credentialsUnavailableSettings]) {
+            expect(credential, language).toMatch(/direct download|tải xuống trực tiếp/i);
+            expect(credential, language).not.toMatch(/upload settings|cài đặt tải lên/i);
         }
     }
 });
@@ -487,4 +503,16 @@ test('non-S3 providers stay editable when another provider has unreadable S3 det
         max_upload_bytes: 4096,
     });
     expect(cloudEditUploadSettingsBlocked(googleDetails, 'unreadable')).toBe(false);
+});
+
+test('selects the upload-settings failure copy without replacing rotation copy', () => {
+    expect(uploadSettingsBlockedMessage(s3Details, 'unreadable', true)).toBe('cloudEdit.uploadSettingsUnreadable');
+    expect(uploadSettingsBlockedMessage(s3Details, 'unavailable', true)).toBe('cloudEdit.uploadSettingsUnavailable');
+    expect(uploadSettingsBlockedMessage(s3Details, 'inactive', true)).toBeNull();
+    expect(uploadSettingsBlockedMessage(s3Details, null, true)).toBeNull();
+    expect(uploadSettingsBlockedMessage(googleDetails, 'unreadable', true)).toBeNull();
+    expect(uploadSettingsBlockedMessage(s3Details, 'unreadable', false)).toBeNull();
+    expect(uploadSettingsBlockedMessage({ ...s3Details, s3: undefined, detail_status: 'unreadable' }, null, true)).toBe(
+        'cloudEdit.uploadSettingsUnreadable',
+    );
 });

@@ -179,7 +179,9 @@ test('shows the top-level upload limit for non-S3 providers without the S3-only 
     expect(markup).toContain('id="cloud-edit-max-upload-bytes"');
     expect(markup).not.toContain('id="cloud-edit-direct-upload"');
     expect(markup).not.toContain('Direct upload');
-    expect(markup).toContain('Only the connection name can be changed for this provider.');
+    expect(markup).toContain('Only the connection name and upload limit can be changed for this provider.');
+    expect(markup).not.toContain('Only the connection name can be changed for this provider.');
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-max-upload-bytes'))).toBe(false);
 });
 
 test('keeps the top-level upload limit available when S3 details are unreadable', () => {
@@ -315,16 +317,103 @@ test.each(['unreadable', 'unavailable'] as const)(
         };
         const markup = renderForm({ session });
 
-        expect(markup).toContain('Upload settings cannot be changed');
-        expect(markup).not.toContain('Credentials cannot be replaced here; you can still update the name.');
+        expect(markup).toContain(
+            rotationBlocked === 'unreadable'
+                ? 'Stored credentials cannot be read. Credentials cannot be replaced here; you can still update the connection name and direct download.'
+                : 'Credential encryption is unavailable. Credentials cannot be replaced here; you can still update the connection name and direct download.',
+        );
+        expect(markup).toContain(
+            rotationBlocked === 'unreadable'
+                ? 'Stored S3 credentials cannot be read. Upload settings cannot be changed; you can still update the connection name.'
+                : 'Credential encryption is unavailable on this server. Upload settings cannot be changed; you can still update the connection name.',
+        );
+        expect(markup).not.toContain('you can still update the name.');
+        expect((markup.match(/role="alert"/g) ?? []).length).toBeGreaterThanOrEqual(2);
         expect(inputMarkup(markup, 'cloud-edit-max-upload-bytes')).toContain('value="1048576"');
         expect(inputMarkup(markup, 'cloud-edit-direct-upload')).toContain('checked');
         expect(isDisabled(inputMarkup(markup, 'cloud-edit-max-upload-bytes'))).toBe(true);
         expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-upload'))).toBe(true);
         expect(markup).toContain('id="cloud-edit-direct-download"');
+        expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-download'))).toBe(false);
+        expect(markup).toContain('Downloads redirect to the storage endpoint');
         expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
     },
 );
+
+test('gate-on temporary credentials name the settings that remain editable', () => {
+    const details: CloudEditDetails = {
+        ...s3Details,
+        s3: { ...s3Details.s3!, temporary_credentials: true },
+    };
+    const markup = renderForm({ details, session: loadedCloudEditSession(details) });
+
+    expect(markup).toContain(
+        'This connection uses temporary credentials. Credentials cannot be replaced here; you can still update the name, direct download, and upload settings.',
+    );
+    expect(markup).not.toContain('you can still update the name.');
+    expect(markup).not.toContain('id="cloud-edit-access-key"');
+    expect(markup).not.toContain('id="cloud-edit-secret-key"');
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-max-upload-bytes'))).toBe(false);
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-upload'))).toBe(false);
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-download'))).toBe(false);
+    expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
+});
+
+test('gate-on inactive connections name the settings that remain editable', () => {
+    const connection: CloudConnection = { ...activeS3Connection, status: 'disconnecting' };
+    const markup = renderForm({ connection });
+
+    expect(markup).toContain(
+        'This connection is not active. Credentials cannot be replaced now; you can still update the name, direct download, and upload settings.',
+    );
+    expect(markup).not.toContain('you can still update the name.');
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-max-upload-bytes'))).toBe(false);
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-upload'))).toBe(false);
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-download'))).toBe(false);
+    expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
+});
+
+test('keeps gate-off temporary and inactive copy unchanged', () => {
+    const temporary: CloudEditDetails = {
+        ...s3Details,
+        s3: { ...s3Details.s3!, temporary_credentials: true },
+    };
+    const temporaryMarkup = renderForm({
+        details: temporary,
+        session: loadedCloudEditSession(temporary),
+        uploadSettingsEnabled: false,
+    });
+    expect(temporaryMarkup).toContain(
+        'This connection uses temporary credentials. Credentials cannot be replaced here; you can still update the name.',
+    );
+    expect(temporaryMarkup).not.toContain('upload settings');
+    expect(temporaryMarkup).not.toContain('id="cloud-edit-max-upload-bytes"');
+
+    const inactiveMarkup = renderForm({
+        connection: { ...activeS3Connection, status: 'disconnecting' },
+        uploadSettingsEnabled: false,
+    });
+    expect(inactiveMarkup).toContain(
+        'This connection is not active. Credentials cannot be replaced now; you can still update the name.',
+    );
+    expect(inactiveMarkup).not.toContain('upload settings');
+});
+
+test('renders gate-on capability-aware OAuth copy in Vietnamese', async () => {
+    await i18n.changeLanguage('vi');
+    try {
+        const markup = renderForm({
+            connection: activeGoogleConnection,
+            details: googleDetails,
+            session: loadedCloudEditSession(googleDetails),
+        });
+
+        expect(markup).toContain('Chỉ có thể đổi tên kết nối và giới hạn tải lên cho nhà cung cấp này.');
+        expect(markup).not.toContain('Chỉ có thể đổi tên kết nối cho nhà cung cấp này.');
+    } finally {
+        await i18n.changeLanguage('en');
+    }
+});
 
 test('renders the gate-on blocked upload-settings copy in Vietnamese', async () => {
     await i18n.changeLanguage('vi');

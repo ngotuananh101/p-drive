@@ -109,7 +109,12 @@
         "directUploadInvalid": "Tải lên trực tiếp chỉ khả dụng cho kết nối S3.",
         "uploadsPending": "Đang có một tệp được tải lên trên kết nối này. Hãy đợi quá trình tải lên hoàn tất rồi lưu lại cài đặt.",
         "uploadSettingsUnreadable": "Không thể đọc thông tin xác thực S3 đã lưu. Không thể thay đổi cài đặt tải lên; bạn vẫn có thể đổi tên kết nối.",
-        "uploadSettingsUnavailable": "Mã hóa thông tin xác thực không khả dụng trên máy chủ này. Không thể thay đổi cài đặt tải lên; bạn vẫn có thể đổi tên kết nối."
+        "uploadSettingsUnavailable": "Mã hóa thông tin xác thực không khả dụng trên máy chủ này. Không thể thay đổi cài đặt tải lên; bạn vẫn có thể đổi tên kết nối.",
+        "oauthNoteSettings": "Chỉ có thể đổi tên kết nối và giới hạn tải lên cho nhà cung cấp này.",
+        "temporaryCredentialsSettings": "Kết nối này dùng thông tin xác thực tạm thời. Không thể thay thông tin xác thực tại đây; bạn vẫn có thể đổi tên, tải xuống trực tiếp và cài đặt tải lên.",
+        "inactiveSettings": "Kết nối này chưa hoạt động. Không thể thay thông tin xác thực lúc này; bạn vẫn có thể đổi tên, tải xuống trực tiếp và cài đặt tải lên.",
+        "credentialsUnreadableSettings": "Không thể đọc thông tin xác thực đã lưu. Không thể thay thông tin xác thực tại đây; bạn vẫn có thể đổi tên kết nối và tải xuống trực tiếp.",
+        "credentialsUnavailableSettings": "Mã hóa thông tin xác thực không khả dụng. Không thể thay thông tin xác thực tại đây; bạn vẫn có thể đổi tên kết nối và tải xuống trực tiếp."
     },
     "common": {
         "signIn": "Đăng nhập",

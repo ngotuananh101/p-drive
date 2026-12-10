@@ -109,7 +109,12 @@
         "directUploadInvalid": "Direct upload is only available for S3 connections.",
         "uploadsPending": "An upload is in progress on this connection. Wait for it to finish, then save these settings again.",
         "uploadSettingsUnreadable": "Stored S3 credentials cannot be read. Upload settings cannot be changed; you can still update the connection name.",
-        "uploadSettingsUnavailable": "Credential encryption is unavailable on this server. Upload settings cannot be changed; you can still update the connection name."
+        "uploadSettingsUnavailable": "Credential encryption is unavailable on this server. Upload settings cannot be changed; you can still update the connection name.",
+        "oauthNoteSettings": "Only the connection name and upload limit can be changed for this provider.",
+        "temporaryCredentialsSettings": "This connection uses temporary credentials. Credentials cannot be replaced here; you can still update the name, direct download, and upload settings.",
+        "inactiveSettings": "This connection is not active. Credentials cannot be replaced now; you can still update the name, direct download, and upload settings.",
+        "credentialsUnreadableSettings": "Stored credentials cannot be read. Credentials cannot be replaced here; you can still update the connection name and direct download.",
+        "credentialsUnavailableSettings": "Credential encryption is unavailable. Credentials cannot be replaced here; you can still update the connection name and direct download."
     },
     "common": {
         "signIn": "Sign in",
