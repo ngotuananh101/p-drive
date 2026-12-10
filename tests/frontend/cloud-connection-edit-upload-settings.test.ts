@@ -4,10 +4,12 @@ import { expect, test } from 'vitest';
 import {
     MAX_UPLOAD_BYTES,
     buildCloudUpdateRequest,
+    cloudEditUploadSettingsBlocked,
     initialCloudEditSession,
     loadedCloudEditSession,
     parseCloudEditDetails,
     parseUploadLimit,
+    resetBlockedUploadSettings,
     updateCloudConnection,
     type CloudEditDetails,
 } from '../../resources/js/components/CloudConnectionEdit';
@@ -219,7 +221,6 @@ test('never sends direct_upload for non-S3 or missing S3 details', () => {
     ).toEqual({
         name: 'Team bucket',
         revision: s3Details.revision,
-        max_upload_bytes: 0,
     });
 });
 
@@ -365,6 +366,15 @@ test('Home does not opt in to the upload settings controls yet', () => {
     expect(dialog).not.toContain('uploadSettingsEnabled');
 });
 
+test('routes mid-edit credential failures through the blocked upload reset', () => {
+    const start = componentSource.indexOf("failure.code === 'inactive'");
+    const end = componentSource.indexOf('if (failure.field)', start);
+    const blocking = componentSource.slice(start, end);
+
+    expect(blocking).toContain('resetBlockedUploadSettings');
+    expect(componentSource).toContain('cloudEditUploadSettingsBlocked(details, session.rotationBlocked)');
+});
+
 test('the settings slice never calls CORS or upload endpoints', () => {
     for (const path of ['/items/uploads', '/cors', 'applyCors', 'previewCors']) {
         expect(componentSource).not.toContain(path);
@@ -380,6 +390,8 @@ type UploadSettingsLocale = {
         directUploadHint: string;
         directUploadInvalid: string;
         uploadsPending: string;
+        uploadSettingsUnreadable: string;
+        uploadSettingsUnavailable: string;
     };
 };
 
@@ -407,5 +419,72 @@ test('ships translated upload-limit and direct-upload hints in both locales', ()
         expect(copy.directUploadInvalid, language).toMatch(/S3/);
         expect(copy.uploadsPending, language).toBeTruthy();
         expect(copy.uploadsPending, language).not.toMatch(/changed while you were editing|thay đổi trong khi/i);
+        for (const blocked of [copy.uploadSettingsUnreadable, copy.uploadSettingsUnavailable]) {
+            expect(blocked, language).toMatch(/upload settings|cài đặt tải lên/i);
+            expect(blocked, language).toMatch(/cannot be changed|không thể thay đổi/i);
+            expect(blocked, language).toMatch(/name|tên kết nối/i);
+        }
     }
+});
+
+// --- blocked S3 upload settings -------------------------------------------
+
+test('blocks upload settings only for S3 when details or credentials are unreadable', () => {
+    expect(cloudEditUploadSettingsBlocked(s3Details)).toBe(false);
+    expect(cloudEditUploadSettingsBlocked(googleDetails)).toBe(false);
+    expect(cloudEditUploadSettingsBlocked(null)).toBe(false);
+
+    expect(cloudEditUploadSettingsBlocked({ ...s3Details, s3: undefined })).toBe(true);
+    expect(cloudEditUploadSettingsBlocked({ ...s3Details, s3: undefined, detail_status: 'unreadable' })).toBe(true);
+    expect(cloudEditUploadSettingsBlocked({ ...s3Details, s3: undefined, detail_status: 'unavailable' })).toBe(true);
+
+    expect(cloudEditUploadSettingsBlocked(s3Details, 'unreadable')).toBe(true);
+    expect(cloudEditUploadSettingsBlocked(s3Details, 'unavailable')).toBe(true);
+    expect(cloudEditUploadSettingsBlocked(s3Details, 'inactive')).toBe(false);
+});
+
+test('resets changed upload drafts when S3 credentials become unreadable', () => {
+    const changed = { ...loadedCloudEditSession(s3Details), maxUploadBytes: '0', directUpload: false };
+
+    expect(resetBlockedUploadSettings(changed)).toMatchObject({
+        maxUploadBytes: '1048576',
+        directUpload: true,
+    });
+});
+
+test('never sends upload settings when S3 details are unreadable or unavailable', () => {
+    for (const detail_status of ['unreadable', 'unavailable'] as const) {
+        const blocked: CloudEditDetails = { ...s3Details, detail_status, s3: undefined };
+
+        expect(buildCloudUpdateRequest(blocked, 'Team bucket', '', '', false, 0, true)).toEqual({
+            name: 'Team bucket',
+            revision: s3Details.revision,
+        });
+    }
+});
+
+test('never sends upload settings after the session records unreadable S3 credentials', () => {
+    expect(buildCloudUpdateRequest(s3Details, 'Team bucket', '', '', false, 0, false, true)).toEqual({
+        name: 'Team bucket',
+        revision: s3Details.revision,
+    });
+});
+
+test('a blocked settings PATCH still carries name, credentials and direct_download', () => {
+    expect(buildCloudUpdateRequest(s3Details, '  Renamed  ', ' AKIA2 ', 'secret2', true, 0, false, true)).toEqual({
+        name: 'Renamed',
+        revision: s3Details.revision,
+        access_key: 'AKIA2',
+        secret_key: 'secret2',
+        direct_download: true,
+    });
+});
+
+test('non-S3 providers stay editable when another provider has unreadable S3 details', () => {
+    expect(buildCloudUpdateRequest(googleDetails, 'Google Drive', '', '', false, 4096)).toEqual({
+        name: 'Google Drive',
+        revision: googleDetails.revision,
+        max_upload_bytes: 4096,
+    });
+    expect(cloudEditUploadSettingsBlocked(googleDetails, 'unreadable')).toBe(false);
 });

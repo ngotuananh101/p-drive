@@ -125,6 +125,20 @@ export function parseUploadLimit(value: string): number | null {
     return isUploadLimit(parsed) ? parsed : null;
 }
 
+// S3 settings edits need readable credentials. If the payload reports an
+// unreadable/unavailable detail state, or the session has just learned that the
+// credentials cannot be read, the upload preferences must not be submitted.
+export function cloudEditUploadSettingsBlocked(
+    details: Pick<CloudEditDetails, 'provider' | 'detail_status' | 's3'> | null,
+    rotationBlocked: CloudEditSession['rotationBlocked'] = null,
+): boolean {
+    if (!details || details.provider !== 's3') return false;
+    if (!details.s3 || details.detail_status === 'unreadable' || details.detail_status === 'unavailable') {
+        return true;
+    }
+    return rotationBlocked === 'unreadable' || rotationBlocked === 'unavailable';
+}
+
 export function parseCloudEditDetails(value: unknown): CloudEditDetails | null {
     if (!isRecord(value)) return null;
     const { id, display_name, provider, revision, detail_status, max_upload_bytes, s3 } = value;
@@ -290,6 +304,7 @@ export function buildCloudUpdateRequest(
     directDownload: boolean = details.s3?.direct_download ?? false,
     maxUploadBytes: number = details.max_upload_bytes ?? 0,
     directUpload: boolean = details.s3?.direct_upload ?? false,
+    uploadSettingsBlocked: boolean = false,
 ): CloudUpdateRequest {
     const request: CloudUpdateRequest = { name: name.trim(), revision: details.revision };
     const trimmedAccessKey = accessKey.trim();
@@ -300,12 +315,14 @@ export function buildCloudUpdateRequest(
     if (details.s3 && directDownload !== details.s3.direct_download) {
         request.direct_download = directDownload;
     }
+    const settingsBlocked = uploadSettingsBlocked || cloudEditUploadSettingsBlocked(details);
     // max_upload_bytes is top-level and provider-agnostic; direct_upload is an
     // S3-only setting nested in the read payload but top-level on the PATCH.
-    if (maxUploadBytes !== (details.max_upload_bytes ?? 0)) {
+    // Neither may be sent while an S3 connection's credentials are unreadable.
+    if (!settingsBlocked && maxUploadBytes !== (details.max_upload_bytes ?? 0)) {
         request.max_upload_bytes = maxUploadBytes;
     }
-    if (details.s3 && directUpload !== (details.s3.direct_upload ?? false)) {
+    if (!settingsBlocked && details.s3 && directUpload !== (details.s3.direct_upload ?? false)) {
         request.direct_upload = directUpload;
     }
     return request;
@@ -358,6 +375,14 @@ export function loadedCloudEditSession(details: CloudEditDetails): CloudEditSess
         fieldError: null,
         formError: null,
         rotationBlocked: null,
+    };
+}
+
+export function resetBlockedUploadSettings(session: CloudEditSession): CloudEditSession {
+    return {
+        ...session,
+        maxUploadBytes: String(session.details?.max_upload_bytes ?? 0),
+        directUpload: session.details?.s3?.direct_upload ?? false,
     };
 }
 
@@ -443,8 +468,21 @@ function formMessage(error: CloudEditErrorCode) {
     return formMessages[error];
 }
 
-function rotationMessage(rotation: Exclude<CloudEditRotationState, 'available' | 'none'>) {
+function rotationMessage(
+    rotation: Exclude<CloudEditRotationState, 'available' | 'none'>,
+    uploadSettingsEnabled: boolean,
+) {
+    if (uploadSettingsEnabled && (rotation === 'unreadable' || rotation === 'unavailable')) {
+        return rotation === 'unreadable' ? 'cloudEdit.uploadSettingsUnreadable' : 'cloudEdit.uploadSettingsUnavailable';
+    }
     return rotationMessages[rotation];
+}
+
+function detailsStatusMessage(status: 'unreadable' | 'unavailable', uploadSettingsEnabled: boolean) {
+    if (uploadSettingsEnabled) {
+        return status === 'unreadable' ? 'cloudEdit.uploadSettingsUnreadable' : 'cloudEdit.uploadSettingsUnavailable';
+    }
+    return status === 'unreadable' ? 'cloudEdit.detailsUnreadable' : 'cloudEdit.detailsUnavailable';
 }
 
 export function CloudEditForm({
@@ -490,6 +528,8 @@ export function CloudEditForm({
     // A CORS apply changes the same bucket configuration, so the connection form
     // stays locked until the apply settles; previewing never blocks saving.
     const locked = pending || corsApplyPending;
+    const settingsBlocked = uploadSettingsEnabled && cloudEditUploadSettingsBlocked(details, session.rotationBlocked);
+    const settingsLocked = locked || settingsBlocked;
 
     return (
         <Form onSubmit={onSubmit} autoComplete="off" className="grid w-full gap-0" aria-busy={locked}>
@@ -556,7 +596,7 @@ export function CloudEditForm({
                                 name="max_upload_bytes"
                                 value={session.maxUploadBytes}
                                 onChange={(value) => onMaxUploadBytesChange?.(value)}
-                                isDisabled={locked}
+                                isDisabled={settingsLocked}
                                 isInvalid={session.fieldError === 'max_upload_bytes'}
                                 className={fieldClass}
                             >
@@ -626,7 +666,7 @@ export function CloudEditForm({
                                             id="cloud-edit-direct-upload"
                                             isSelected={session.directUpload}
                                             onChange={(value) => onDirectUploadChange?.(value)}
-                                            isDisabled={locked}
+                                            isDisabled={settingsLocked}
                                             aria-describedby="cloud-edit-direct-upload-hint"
                                             className="w-full"
                                         >
@@ -719,7 +759,7 @@ export function CloudEditForm({
                                 ) : (
                                     rotation !== 'none' && (
                                         <p role="alert" className={errorClass}>
-                                            {t(rotationMessage(rotation))}
+                                            {t(rotationMessage(rotation, uploadSettingsEnabled))}
                                         </p>
                                     )
                                 )}
@@ -728,11 +768,7 @@ export function CloudEditForm({
 
                         {!s3 && details.detail_status && (
                             <p role="alert" className={errorClass}>
-                                {t(
-                                    details.detail_status === 'unreadable'
-                                        ? 'cloudEdit.detailsUnreadable'
-                                        : 'cloudEdit.detailsUnavailable',
-                                )}
+                                {t(detailsStatusMessage(details.detail_status, uploadSettingsEnabled))}
                             </p>
                         )}
 
@@ -862,14 +898,17 @@ export function CloudConnectionEditDialog({
         }
         if (failure.code === 'inactive' || failure.code === 'unreadable' || failure.code === 'unavailable') {
             const blocked = failure.code;
-            setSession((current) => ({
-                ...current,
-                accessKey: '',
-                secretKey: '',
-                fieldError: null,
-                formError: null,
-                rotationBlocked: blocked,
-            }));
+            setSession((current) => {
+                const next = {
+                    ...current,
+                    accessKey: '',
+                    secretKey: '',
+                    fieldError: null,
+                    formError: null,
+                    rotationBlocked: blocked,
+                };
+                return blocked === 'unreadable' || blocked === 'unavailable' ? resetBlockedUploadSettings(next) : next;
+            });
             return;
         }
         if (failure.field) {
@@ -923,6 +962,7 @@ export function CloudConnectionEditDialog({
             session.directDownload,
             maxUploadBytes,
             session.directUpload,
+            cloudEditUploadSettingsBlocked(details, session.rotationBlocked),
         );
         submitting.current = true;
         setPending(true);

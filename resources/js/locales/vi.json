@@ -107,7 +107,9 @@
         "directUpload": "Tải lên trực tiếp",
         "directUploadHint": "Tệp được gửi trực tiếp từ trình duyệt đến bucket S3 bằng URL có chữ ký ngắn hạn. Bucket phải cho phép origin này trong CORS từ trước; lưu cài đặt này không thay đổi CORS.",
         "directUploadInvalid": "Tải lên trực tiếp chỉ khả dụng cho kết nối S3.",
-        "uploadsPending": "Đang có một tệp được tải lên trên kết nối này. Hãy đợi quá trình tải lên hoàn tất rồi lưu lại cài đặt."
+        "uploadsPending": "Đang có một tệp được tải lên trên kết nối này. Hãy đợi quá trình tải lên hoàn tất rồi lưu lại cài đặt.",
+        "uploadSettingsUnreadable": "Không thể đọc thông tin xác thực S3 đã lưu. Không thể thay đổi cài đặt tải lên; bạn vẫn có thể đổi tên kết nối.",
+        "uploadSettingsUnavailable": "Mã hóa thông tin xác thực không khả dụng trên máy chủ này. Không thể thay đổi cài đặt tải lên; bạn vẫn có thể đổi tên kết nối."
     },
     "common": {
         "signIn": "Đăng nhập",

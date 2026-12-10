@@ -5,6 +5,7 @@ import '../../resources/js/i18n';
 import {
     CloudEditForm,
     loadedCloudEditSession,
+    resetBlockedUploadSettings,
     type CloudEditDetails,
     type CloudEditLoadState,
     type CloudEditSession,
@@ -255,6 +256,91 @@ test('renders localized upload settings copy in Vietnamese', async () => {
         expect(markup).toContain('CORS');
         expect(markup).toContain('id="cloud-edit-max-upload-bytes"');
         expect(markup).toContain('id="cloud-edit-direct-upload"');
+    } finally {
+        await i18n.changeLanguage('en');
+    }
+});
+
+test.each(['unreadable', 'unavailable'] as const)(
+    'disables the limit and explains blocked upload settings for %s S3 details',
+    (detail_status) => {
+        const details: CloudEditDetails = {
+            id: 12,
+            display_name: 'Team bucket',
+            provider: 's3',
+            revision: 'rev',
+            detail_status,
+            max_upload_bytes: 4096,
+        };
+        const markup = renderForm({ details, session: loadedCloudEditSession(details) });
+
+        expect(markup).toContain('id="cloud-edit-max-upload-bytes"');
+        expect(inputMarkup(markup, 'cloud-edit-max-upload-bytes')).toContain('value="4096"');
+        expect(isDisabled(inputMarkup(markup, 'cloud-edit-max-upload-bytes'))).toBe(true);
+        expect(markup).toContain('Upload settings cannot be changed');
+        expect(markup).not.toContain('Stored S3 details cannot be read');
+        expect(markup).not.toContain('S3 credential details are unavailable');
+        expect(markup).not.toContain('id="cloud-edit-direct-upload"');
+        expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
+    },
+);
+
+test('keeps the existing name-only copy and hides upload controls when the gate is off', () => {
+    const details: CloudEditDetails = {
+        id: 12,
+        display_name: 'Team bucket',
+        provider: 's3',
+        revision: 'rev',
+        detail_status: 'unreadable',
+        max_upload_bytes: 4096,
+    };
+    const markup = renderForm({ details, session: loadedCloudEditSession(details), uploadSettingsEnabled: false });
+
+    expect(markup).toContain('Stored S3 details cannot be read. You can still update the connection name.');
+    expect(markup).not.toContain('Upload settings cannot be changed');
+    expect(markup).not.toContain('id="cloud-edit-max-upload-bytes"');
+    expect(markup).not.toContain('id="cloud-edit-direct-upload"');
+});
+
+test.each(['unreadable', 'unavailable'] as const)(
+    'makes a mid-edit %s save failure visible and disables both upload controls',
+    (rotationBlocked) => {
+        const session: CloudEditSession = {
+            ...resetBlockedUploadSettings({
+                ...loadedCloudEditSession(s3Details),
+                maxUploadBytes: '0',
+                directUpload: false,
+            }),
+            rotationBlocked,
+        };
+        const markup = renderForm({ session });
+
+        expect(markup).toContain('Upload settings cannot be changed');
+        expect(markup).not.toContain('Credentials cannot be replaced here; you can still update the name.');
+        expect(inputMarkup(markup, 'cloud-edit-max-upload-bytes')).toContain('value="1048576"');
+        expect(inputMarkup(markup, 'cloud-edit-direct-upload')).toContain('checked');
+        expect(isDisabled(inputMarkup(markup, 'cloud-edit-max-upload-bytes'))).toBe(true);
+        expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-upload'))).toBe(true);
+        expect(markup).toContain('id="cloud-edit-direct-download"');
+        expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
+    },
+);
+
+test('renders the gate-on blocked upload-settings copy in Vietnamese', async () => {
+    await i18n.changeLanguage('vi');
+    try {
+        const details: CloudEditDetails = {
+            id: 12,
+            display_name: 'Team bucket',
+            provider: 's3',
+            revision: 'rev',
+            detail_status: 'unreadable',
+            max_upload_bytes: 4096,
+        };
+        const markup = renderForm({ details, session: loadedCloudEditSession(details) });
+
+        expect(markup).toContain('Không thể thay đổi cài đặt tải lên');
+        expect(markup).not.toContain('Không thể đọc thông tin S3 đã lưu');
     } finally {
         await i18n.changeLanguage('en');
     }
