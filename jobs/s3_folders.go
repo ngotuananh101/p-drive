@@ -20,7 +20,7 @@ var errOperationChanged = errors.New("folder operation changed")
 const folderOperationAccountQuery = `select c.settings::text as settings,k.encrypted_payload,k.expires_at
    from cloud_connections c join cloud_credentials k on c.id=k.connection_id
    where c.id=? and c.provider='s3' and c.status='active'
-     and c.settings - 'direct_download'::text = ?::jsonb - 'direct_download'::text
+     and c.settings - 'direct_download'::text - 'max_upload_bytes'::text = ?::jsonb - 'direct_download'::text - 'max_upload_bytes'::text
    for update of c`
 
 func folderOperationAccountArgs(connectionID int64, queuedSettings string) []any {

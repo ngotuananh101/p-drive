@@ -90,6 +90,7 @@ type connectionUpdateRequest struct {
 	AccessKey      *string
 	SecretKey      *string
 	DirectDownload *bool
+	MaxUploadBytes *int64
 	Revision       string
 }
 
@@ -98,6 +99,7 @@ type connectionUpdatePlan struct {
 	AccessKey      string
 	SecretKey      string
 	DirectDownload *bool
+	MaxUploadBytes *int64
 	Revision       string
 	Rotate         bool
 }
@@ -136,12 +138,13 @@ type connectionEditS3 struct {
 }
 
 type connectionEditDetails struct {
-	ID           int64             `json:"id"`
-	DisplayName  string            `json:"display_name"`
-	Provider     string            `json:"provider"`
-	Revision     string            `json:"revision"`
-	DetailStatus string            `json:"detail_status,omitempty"`
-	S3           *connectionEditS3 `json:"s3,omitempty"`
+	ID             int64             `json:"id"`
+	DisplayName    string            `json:"display_name"`
+	Provider       string            `json:"provider"`
+	Revision       string            `json:"revision"`
+	DetailStatus   string            `json:"detail_status,omitempty"`
+	MaxUploadBytes int64             `json:"max_upload_bytes"`
+	S3             *connectionEditS3 `json:"s3,omitempty"`
 }
 
 func Edit(r *web.Request) *web.Response {
@@ -208,6 +211,12 @@ func decodeConnectionUpdate(fields map[string]json.RawMessage) (connectionUpdate
 				return connectionUpdateRequest{}, connectionFieldError(field)
 			}
 			input.DirectDownload = value
+		case "max_upload_bytes":
+			var value *int64
+			if err := json.Unmarshal(fields[field], &value); err != nil || value == nil {
+				return connectionUpdateRequest{}, connectionFieldError(field)
+			}
+			input.MaxUploadBytes = value
 		case "revision":
 			if err := json.Unmarshal(fields[field], &input.Revision); err != nil {
 				return connectionUpdateRequest{}, connectionFieldError(field)
@@ -228,6 +237,9 @@ func validateConnectionUpdate(input connectionUpdateRequest) (connectionUpdatePl
 	if revision == "" || len(revision) > 128 {
 		return connectionUpdatePlan{}, connectionFieldError("revision")
 	}
+	if input.MaxUploadBytes != nil && (*input.MaxUploadBytes < 0 || *input.MaxUploadBytes > cloudstorage.MaxUploadObjectBytes) {
+		return connectionUpdatePlan{}, connectionFieldError("max_upload_bytes")
+	}
 	accessKey, secretKey := "", ""
 	if input.AccessKey != nil {
 		accessKey = strings.TrimSpace(*input.AccessKey)
@@ -239,13 +251,13 @@ func validateConnectionUpdate(input connectionUpdateRequest) (connectionUpdatePl
 	secretMissing := strings.TrimSpace(secretKey) == ""
 	switch {
 	case accessMissing && secretMissing:
-		return connectionUpdatePlan{Name: name, DirectDownload: input.DirectDownload, Revision: revision}, nil
+		return connectionUpdatePlan{Name: name, DirectDownload: input.DirectDownload, MaxUploadBytes: input.MaxUploadBytes, Revision: revision}, nil
 	case accessMissing:
 		return connectionUpdatePlan{}, connectionFieldError("access_key")
 	case secretMissing:
 		return connectionUpdatePlan{}, connectionFieldError("secret_key")
 	default:
-		return connectionUpdatePlan{Name: name, AccessKey: accessKey, SecretKey: secretKey, DirectDownload: input.DirectDownload, Revision: revision, Rotate: true}, nil
+		return connectionUpdatePlan{Name: name, AccessKey: accessKey, SecretKey: secretKey, DirectDownload: input.DirectDownload, MaxUploadBytes: input.MaxUploadBytes, Revision: revision, Rotate: true}, nil
 	}
 }
 
@@ -265,14 +277,21 @@ func updateConnection(ctx context.Context, store connectionStore, verifierFor re
 	if plan.Revision != stored.revision() {
 		return connection{}, errConnectionConflict
 	}
-	if !plan.Rotate && plan.DirectDownload == nil {
+	if !plan.Rotate && plan.DirectDownload == nil && plan.MaxUploadBytes == nil {
 		return store.Update(ctx, connectionID, userID, connectionUpdate{Name: plan.Name, ExpectedRevision: plan.Revision})
 	}
 	if stored.Provider != "s3" {
-		if plan.Rotate {
+		switch {
+		case plan.Rotate:
 			return connection{}, connectionFieldError("credentials")
+		case plan.DirectDownload != nil:
+			return connection{}, connectionFieldError("direct_download")
 		}
-		return connection{}, connectionFieldError("direct_download")
+		settingsJSON, err := cloudstorage.SetUploadLimit(stored.Settings, *plan.MaxUploadBytes)
+		if err != nil {
+			return connection{}, connectionFieldError("max_upload_bytes")
+		}
+		return store.Update(ctx, connectionID, userID, connectionUpdate{Name: plan.Name, ExpectedRevision: plan.Revision, Settings: &settingsJSON})
 	}
 	// Never rotate credentials while a disconnect (or any non-active state) is
 	// in progress; name-only edits and the download setting remain available.
@@ -286,7 +305,7 @@ func updateConnection(ctx context.Context, store connectionStore, verifierFor re
 	if err != nil {
 		return connection{}, errConnectionUnreadable
 	}
-	edit := cloudstorage.S3Edit{DirectDownload: plan.DirectDownload}
+	edit := cloudstorage.S3Edit{DirectDownload: plan.DirectDownload, MaxUploadBytes: plan.MaxUploadBytes}
 	if plan.Rotate {
 		// The edit API only accepts a permanent access-key pair; rotating a
 		// temporary session-token credential would silently discard that token.
@@ -312,7 +331,7 @@ func updateConnection(ctx context.Context, store connectionStore, verifierFor re
 		return connection{}, errConnectionUnreadable
 	}
 	update := connectionUpdate{Name: plan.Name, ExpectedRevision: plan.Revision, SealedPayload: sealed}
-	if plan.DirectDownload != nil {
+	if plan.DirectDownload != nil || plan.MaxUploadBytes != nil {
 		update.Settings = &settingsJSON
 	}
 	// The store rechecks this revision under a row lock, so a write racing the
@@ -339,7 +358,7 @@ func editConnectionDetails(ctx context.Context, store connectionStore, cipher *c
 	if !stored.ownedBy(userID) {
 		return connectionEditDetails{}, errConnectionNotFound
 	}
-	details := connectionEditDetails{ID: stored.ID, DisplayName: stored.DisplayName, Provider: stored.Provider, Revision: stored.revision()}
+	details := connectionEditDetails{ID: stored.ID, DisplayName: stored.DisplayName, Provider: stored.Provider, Revision: stored.revision(), MaxUploadBytes: cloudstorage.UploadLimit(stored.Settings)}
 	if stored.Provider != "s3" {
 		return details, nil
 	}
@@ -352,6 +371,7 @@ func editConnectionDetails(ctx context.Context, store connectionStore, cipher *c
 		details.DetailStatus = "unreadable"
 		return details, nil
 	}
+	details.MaxUploadBytes = settings.MaxUploadBytes
 	details.S3 = &connectionEditS3{
 		Endpoint:             settings.Endpoint,
 		Bucket:               settings.Bucket,

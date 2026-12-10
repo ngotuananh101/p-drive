@@ -27,6 +27,7 @@ type S3Settings struct {
 	AddressingStyle string `json:"addressing_style"`
 	SkipTLSVerify   bool   `json:"skip_tls_verify"`
 	DirectDownload  bool   `json:"direct_download"`
+	MaxUploadBytes  int64  `json:"max_upload_bytes"`
 }
 
 type S3Credentials struct {

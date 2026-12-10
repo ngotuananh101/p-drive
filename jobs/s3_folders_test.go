@@ -5,17 +5,19 @@ import (
 	"testing"
 )
 
-// Legacy connections predate the download preference, so a queued snapshot may
-// omit direct_download entirely while the locked current row has it.
+// Legacy connections predate the transfer preferences, so a queued snapshot may
+// omit direct_download or max_upload_bytes while the locked current row has them.
 const folderOperationLegacySettings = `{"bucket":"files-bucket","region":"us-east-1","endpoint":"https://s3.us-east-1.amazonaws.com","addressing_style":"virtual","skip_tls_verify":false}`
 
-func TestFolderOperationAccountQueryOnlyExcludesDownloadPreference(t *testing.T) {
-	const guard = `c.settings - 'direct_download'::text = ?::jsonb - 'direct_download'::text`
+func TestFolderOperationAccountQueryOnlyExcludesTransferSettings(t *testing.T) {
+	const guard = `c.settings - 'direct_download'::text - 'max_upload_bytes'::text = ?::jsonb - 'direct_download'::text - 'max_upload_bytes'::text`
 	if !strings.Contains(folderOperationAccountQuery, guard) {
-		t.Fatalf("destination guard must compare snapshots without direct_download on both sides:\n%s", folderOperationAccountQuery)
+		t.Fatalf("destination guard must compare snapshots without the transfer settings on both sides:\n%s", folderOperationAccountQuery)
 	}
-	if got := strings.Count(folderOperationAccountQuery, "'direct_download'"); got != 2 {
-		t.Fatalf("guard must exclude direct_download exactly once per side, found %d references", got)
+	for _, key := range []string{"'direct_download'", "'max_upload_bytes'"} {
+		if got := strings.Count(folderOperationAccountQuery, key); got != 2 {
+			t.Fatalf("guard must exclude %s exactly once per side, found %d references", key, got)
+		}
 	}
 	if got := strings.Count(folderOperationAccountQuery, "?"); got != 2 {
 		t.Fatalf("query must take the connection ID and queued snapshot, found %d placeholders", got)
@@ -34,11 +36,12 @@ func TestFolderOperationAccountQueryOnlyExcludesDownloadPreference(t *testing.T)
 	if strings.Contains(folderOperationAccountQuery, "connection_settings") {
 		t.Fatal("the queued snapshot must only feed the guard, never credential resolution")
 	}
-	// Excluding only direct_download keeps every other setting, including ones
-	// added later, inside the exact JSONB guard. Do not replace it with an allowlist.
+	// Excluding only the transfer settings keeps every other key — including
+	// destination keys and ones added later — inside the exact JSONB guard.
+	// Do not replace it with an allowlist.
 	for _, key := range []string{"bucket", "region", "endpoint", "addressing_style", "skip_tls_verify", "jsonb_build_object", "jsonb_object_agg"} {
 		if strings.Contains(folderOperationAccountQuery, key) {
-			t.Fatalf("guard must compare the full snapshot minus direct_download, found %q", key)
+			t.Fatalf("guard must compare the full snapshot minus the transfer settings, found %q", key)
 		}
 	}
 }
