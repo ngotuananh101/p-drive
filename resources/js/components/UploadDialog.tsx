@@ -90,9 +90,10 @@ const terminalCancelStatusKeys = {
     completed: 'upload.status.completed',
     aborted: 'upload.status.cancelled',
     expired: 'upload.status.expired',
+    failed: 'upload.status.cancelUnconfirmed',
 } as const;
 
-type TerminalCancel = keyof typeof terminalCancelStatusKeys | 'failed';
+type TerminalCancel = keyof typeof terminalCancelStatusKeys;
 type UploadStatusKey =
     | (typeof statusKeys)[UploadControllerState['phase']]
     | (typeof terminalCancelStatusKeys)[keyof typeof terminalCancelStatusKeys];
@@ -143,9 +144,7 @@ export function uploadDialogView(state: UploadControllerState, actions: UploadAc
                     : 'failed'
             : null;
     let statusKey: UploadStatusKey = statusKeys[state.phase];
-    if (terminalCancel === 'completed') statusKey = terminalCancelStatusKeys.completed;
-    else if (terminalCancel === 'aborted') statusKey = terminalCancelStatusKeys.aborted;
-    else if (terminalCancel === 'expired') statusKey = terminalCancelStatusKeys.expired;
+    if (terminalCancel !== null) statusKey = terminalCancelStatusKeys[terminalCancel];
 
     return {
         statusKey,
@@ -158,9 +157,13 @@ export function uploadDialogView(state: UploadControllerState, actions: UploadAc
         canCancel: actions.cancel,
         canReconcile: actions.reconcile,
         canRetryReserve: actions.retryReserve,
-        // A terminal cancel has its own truthful copy, not the generic upload
-        // failure/error text (a 409 completed cancel is not a failed upload).
-        errorKey: failure && terminalCancel === null ? uploadDialogErrorMessage(failure.error.code) : null,
+        // Terminal cancels get their own truthful copy. An unconfirmed cancel
+        // keeps the meaningful controller error; completed/aborted/expired do not
+        // use the generic upload failure text.
+        errorKey:
+            failure && (terminalCancel === null || terminalCancel === 'failed')
+                ? uploadDialogErrorMessage(failure.error.code)
+                : null,
         terminalCancel,
         showRetainedHint: terminalCancel === null && state.phase !== 'cancelled',
         reservationName: reservation?.name ?? null,

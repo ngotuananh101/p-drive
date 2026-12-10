@@ -189,6 +189,20 @@ test('reports a verified completion once per item, and stops after dispose', () 
     expect(onCompleted).toHaveBeenCalledTimes(1);
     expect(onCompleted).toHaveBeenCalledWith(session, completed);
 
+    // A DELETE that discovers the item already completed yields a failed cancel
+    // outcome with no verified item, so there is no item callback to refresh from.
+    fake.emit({
+        phase: 'failed',
+        reservation: reservation({ status: 'pending' }),
+        outcome: {
+            kind: 'failed',
+            error: { code: 'completed', phase: 'cancel', status: 409 },
+            canRetryReserve: false,
+            canReconcile: false,
+        },
+    });
+    expect(onCompleted).toHaveBeenCalledTimes(1);
+
     // A new attempt for the same reservation may complete with the same id; the
     // callback is per verified completion outcome, not per store lifetime.
     fake.emit({ phase: 'reserving', reservation: null, outcome: null });

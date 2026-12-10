@@ -425,16 +425,19 @@ test('explains a definitive cancel failure without offering a dead or fresh acti
 
     expect(view.canCancel).toBe(false);
     expect(view.showFilePicker).toBe(false);
-    expect(view.statusKey).toBe('upload.status.failed');
+    expect(view.statusKey).toBe('upload.status.cancelUnconfirmed');
     expect(view.terminalCancel).toBe('failed');
-    expect(view.errorKey).toBeNull();
+    expect(view.errorKey).toBe('upload.error.conflict');
     expect(view.showRetainedHint).toBe(false);
 
     const { markup } = render(value, noActions);
     expect(markup).toContain(en.upload.cancelFailedHint);
+    expect(markup).toContain(en.upload.error.conflict);
     expect(markup).not.toContain(en.upload.failedHint);
     expect(markup).not.toContain(en.upload.retained);
-    expect(en.upload.cancelFailedHint).not.toMatch(/reload|retained/i);
+    expect(en.upload.cancelFailedHint).toMatch(/unconfirmed|not confirm/i);
+    expect(en.upload.cancelFailedHint).toMatch(/pDrive reservation/i);
+    expect(en.upload.cancelFailedHint).not.toMatch(/provider reservation|reload|retained/i);
     expect(buttonTexts(markup)).not.toContain(en.upload.cancel);
     expect(buttonTexts(markup)).not.toContain(en.upload.start);
 });
@@ -479,6 +482,15 @@ test('renders truthful terminal-cancel copy for completed, aborted, and expired 
         expect(markup).not.toContain(en.upload.retained);
         expect(markup).not.toContain(en.upload.cancelFailedHint);
     }
+
+    // A DELETE that returns already-completed has no verified item callback, so it
+    // cannot trigger the completion refresh. The copy must not claim it does.
+    expect(en.upload.cancelCompletedHint).toMatch(/refresh|reopen/i);
+    expect(en.upload.cancelCompletedHint).not.toMatch(/automatically/i);
+    expect(viLocale.upload.cancelCompletedHint).toMatch(/làm mới|mở lại/i);
+    expect(viLocale.upload.cancelCompletedHint).not.toMatch(/tự động làm mới/i);
+    // A verified completion still carries the item and does auto-refresh.
+    expect(en.upload.completedHint).toMatch(/automatically/i);
 });
 
 test('has no automatic navigation, cancellation, retry, or legacy fallback in the dialog', () => {
