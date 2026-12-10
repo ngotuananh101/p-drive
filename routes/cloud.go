@@ -7,7 +7,19 @@ import (
 	"go.laravel.com/web"
 
 	"app/handlers/cloudfiles"
+	"app/services/uploads"
 )
+
+// uploadTransports is the integration seam for the concrete provider adapters.
+// It stays nil in this slice, so no upload route is registered until the
+// reviewed stream transport and multipart client are wired.
+var uploadTransports cloudfiles.UploadTransportProvider
+
+// UseUploadTransports enables the upload routes. Integration must call it before
+// routes are registered.
+func UseUploadTransports(provider cloudfiles.UploadTransportProvider) {
+	uploadTransports = provider
+}
 
 func cloudRoutes(route *routing.Router) {
 	clouds := route.JSON().Middleware(auth.Authenticate{}, middleware.CacheHeaders{NoStore: true})
@@ -34,4 +46,20 @@ func cloudRoutes(route *routing.Router) {
 	clouds.Post("/clouds/{connection}/folders/{item}/operations", cloudfiles.QueueFolderOperation).Name("clouds.folders.operations")
 	clouds.Get("/clouds/{connection}/folder-operations", cloudfiles.FolderOperationStatus).Name("clouds.folder-operations.index")
 	clouds.Post("/clouds/{connection}/trash/{item}/restore-tree", cloudfiles.QueueFolderRestore).Name("clouds.trash.restore-tree")
+	registerUploadRoutes(clouds)
+}
+
+func registerUploadRoutes(clouds *routing.Router) {
+	if uploadTransports == nil {
+		return
+	}
+	handlers := cloudfiles.NewUploadHandlers(uploads.NewService(uploads.NewPostgresStore()), cloudfiles.NewDBUploadReader(), uploadTransports)
+	jsonLimit := web.Limits{Body: 16 << 10}
+	clouds.Post("/clouds/{connection}/items/uploads", handlers.Reserve).Limits(jsonLimit).Name("clouds.items.uploads.store")
+	clouds.Post("/clouds/{connection}/items/uploads/{upload}/parts", handlers.SignPart).Limits(jsonLimit).Name("clouds.items.uploads.parts")
+	clouds.Post("/clouds/{connection}/items/uploads/{upload}/finalize", handlers.Finalize).Limits(web.Limits{Body: 16 << 20}).Name("clouds.items.uploads.finalize")
+	clouds.Post("/clouds/{connection}/items/uploads/{upload}/content", handlers.Body).
+		Middleware(cloudfiles.NewRawUploadGuard(cloudfiles.NewDBRawUploadResolver(), cloudfiles.DefaultRawUploadConcurrency)).
+		Name("clouds.items.uploads.body")
+	clouds.Delete("/clouds/{connection}/items/uploads/{upload}", handlers.Cancel).Name("clouds.items.uploads.cancel")
 }

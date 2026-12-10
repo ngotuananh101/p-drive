@@ -1616,3 +1616,63 @@ func TestAbortReadsClockInsideLock(t *testing.T) {
 		t.Fatalf("status = %q, want expired; a stale time must not abort a live-at-capture row into a different terminal state", stored.Status)
 	}
 }
+
+func TestReserveEnforcesDirectUploadUnderConnectionLock(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	f.store.connection.Settings = `{}`
+
+	_, err := f.reserve(f.multipart("disabled.bin", 8<<20))
+	requireError(t, err, ErrDirectUploadDisabled)
+	if f.store.count() != 0 || f.nonces != 0 {
+		t.Fatal("a disabled direct upload created a reservation or nonce")
+	}
+
+	// A policy read before the lock may see true, then a toggle may land before
+	// the reservation callback. The decision must use the locked settings.
+	f.store.beforeLock = func() { f.store.connection.Settings = `{"direct_upload":false}` }
+	f.store.connection.Settings = `{"direct_upload":true}`
+	_, err = f.reserve(f.multipart("raced.bin", 8<<20))
+	requireError(t, err, ErrDirectUploadDisabled)
+	if f.store.count() != 0 || f.nonces != 0 {
+		t.Fatal("a stale direct policy created a reservation or nonce")
+	}
+
+	f.store.beforeLock = nil
+	f.store.connection.Settings = `{"direct_upload":true}`
+	reservation := f.mustReserve(f.multipart("enabled.bin", 8<<20))
+	if reservation.Transport != TransportMultipart {
+		t.Fatalf("transport = %q", reservation.Transport)
+	}
+}
+
+func TestFinalizeMultipartWithoutBrowserPartsOrListing(t *testing.T) {
+	f := newFixture(t)
+	reservation := f.multipartReady("no-etag.bin", DefaultPartBytes+1)
+	var indexCalls int
+	result, err := f.service.Finalize(context.Background(), FinalizeCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+		Object: objectFor(reservation), Index: indexRecorder(123, &indexCalls),
+	})
+	if err != nil {
+		t.Fatalf("Finalize() error = %v", err)
+	}
+	if result.ItemID != 123 || indexCalls != 1 {
+		t.Fatalf("result = %+v, index calls = %d", result, indexCalls)
+	}
+}
+
+func TestFinalizeRejectsBrowserEvidenceWithoutListing(t *testing.T) {
+	f := newFixture(t)
+	reservation := f.multipartReady("evidence-only.bin", DefaultPartBytes+1)
+	var indexCalls int
+	_, err := f.service.Finalize(context.Background(), FinalizeCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+		Object: objectFor(reservation), BrowserParts: []Part{{Number: 1, ETag: `"e"`}},
+		Index: indexRecorder(1, &indexCalls),
+	})
+	requireError(t, err, ErrInvalidReservation)
+	if indexCalls != 0 {
+		t.Fatal("browser-only evidence must not index")
+	}
+}

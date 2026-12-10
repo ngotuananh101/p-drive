@@ -53,8 +53,17 @@ func (s *Service) Reserve(ctx context.Context, command ReserveCommand) (Reservat
 		if connection.Status != "active" {
 			return ErrConnectionInactive
 		}
-		if command.Transport == TransportMultipart && connection.Provider != "s3" {
-			return ErrUnsupportedTransport
+		if command.Transport == TransportMultipart {
+			if connection.Provider != "s3" {
+				return ErrUnsupportedTransport
+			}
+			// Enforce direct_upload against the settings read under this same
+			// connection lock. A handler snapshot may be stale after a toggle;
+			// never create a multipart reservation the capability path will
+			// immediately refuse.
+			if !cloudstorage.DirectUploadEnabled(connection.Settings) {
+				return ErrDirectUploadDisabled
+			}
 		}
 		existing, found, err := tx.FindByIdempotencyKey(ctx, command.IdempotencyKey)
 		if err != nil {
@@ -462,11 +471,25 @@ func (s *Service) Finalize(ctx context.Context, command FinalizeCommand) (Finali
 			return nil
 		}
 		if current.Transport == TransportMultipart {
-			if err := current.ValidateParts(command.ListedParts, command.BrowserParts); err != nil {
+			// The pre-claim handler validates the authoritative provider listing
+			// against the exact reserved plan. Finalize may receive that listing
+			// and optional browser evidence, or neither on a claimed replay. It
+			// must never require browser-reported ETags.
+			var partsErr error
+			switch {
+			case len(command.ListedParts) > 0:
+				partsErr = current.ValidateAuthoritativeParts(command.ListedParts)
+				if partsErr == nil {
+					partsErr = current.ValidateBrowserEvidence(command.ListedParts, command.BrowserParts)
+				}
+			case len(command.BrowserParts) > 0:
+				return invalid("multipart browser parts require an authoritative listing")
+			}
+			if partsErr != nil {
 				if markErr := markAborted(ctx, tx, current.ID, "part_mismatch", now); markErr != nil {
 					return markErr
 				}
-				outcome = err
+				outcome = partsErr
 				return nil
 			}
 		} else if len(command.ListedParts) > 0 || len(command.BrowserParts) > 0 {

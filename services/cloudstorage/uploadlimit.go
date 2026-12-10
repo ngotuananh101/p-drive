@@ -46,3 +46,14 @@ func SetUploadLimit(settings string, limit int64) (string, error) {
 	}
 	return string(merged), nil
 }
+
+// DirectUploadEnabled reads the direct_upload preference from a connection
+// settings JSON string. Only an explicit JSON boolean true enables it; missing,
+// malformed, or non-boolean values keep the default-off behavior.
+func DirectUploadEnabled(settings string) bool {
+	var configuration S3Settings
+	if json.Unmarshal([]byte(settings), &configuration) != nil {
+		return false
+	}
+	return configuration.DirectUpload
+}

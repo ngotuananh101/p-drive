@@ -40,7 +40,7 @@ type fakeStore struct {
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
-		connection: Connection{ID: 12, UserID: 7, Provider: "s3", Status: "active", Settings: "{}"},
+		connection: Connection{ID: 12, UserID: 7, Provider: "s3", Status: "active", Settings: `{"direct_upload":true}`},
 		parents:    map[int64]Parent{},
 		rows:       map[int64]Reservation{},
 	}

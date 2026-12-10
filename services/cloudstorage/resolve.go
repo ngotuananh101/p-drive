@@ -35,6 +35,7 @@ type S3CredentialPayload struct {
 type S3Edit struct {
 	Credentials    *S3Credentials
 	DirectDownload *bool
+	DirectUpload   *bool
 	MaxUploadBytes *int64
 }
 
@@ -51,6 +52,9 @@ func EditS3Destination(cipher *CredentialCipher, connectionID int64, settings st
 	}
 	if edit.DirectDownload != nil {
 		stored.Settings.DirectDownload = *edit.DirectDownload
+	}
+	if edit.DirectUpload != nil {
+		stored.Settings.DirectUpload = *edit.DirectUpload
 	}
 	if edit.MaxUploadBytes != nil {
 		stored.Settings.MaxUploadBytes = *edit.MaxUploadBytes

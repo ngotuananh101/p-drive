@@ -579,7 +579,7 @@ func TestEditConnectionDetailsReturnsFullAccessKeyWithoutSecrets(t *testing.T) {
 	}
 	got = mapKeys(s3Fields)
 	slices.Sort(got)
-	if !slices.Equal(got, []string{"access_key_id", "bucket", "direct_download", "endpoint", "region", "temporary_credentials"}) {
+	if !slices.Equal(got, []string{"access_key_id", "bucket", "direct_download", "direct_upload", "endpoint", "region", "temporary_credentials"}) {
 		t.Fatalf("s3 fields = %v", got)
 	}
 	if bytes.Contains(data, []byte("wJalrXUtnFEMI")) || bytes.Contains(data, []byte("encrypted")) {
@@ -898,4 +898,117 @@ func mapKeys[V any](m map[string]V) []string {
 		keys = append(keys, key)
 	}
 	return keys
+}
+
+func TestDecodeConnectionUpdateAcceptsDirectUpload(t *testing.T) {
+	input, err := decodeConnectionUpdate(map[string]json.RawMessage{
+		"name":          json.RawMessage(`"Files"`),
+		"direct_upload": json.RawMessage(`true`),
+		"revision":      json.RawMessage(`"revision-token"`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.DirectUpload == nil || !*input.DirectUpload {
+		t.Fatalf("direct upload = %#v", input.DirectUpload)
+	}
+
+	if _, err := decodeConnectionUpdate(map[string]json.RawMessage{
+		"name":          json.RawMessage(`"Files"`),
+		"direct_upload": json.RawMessage(`null`),
+		"revision":      json.RawMessage(`"revision-token"`),
+	}); err == nil {
+		t.Fatal("null direct_upload was accepted")
+	}
+}
+
+func TestUpdateConnectionPersistsDirectUploadAndRequiresIdle(t *testing.T) {
+	cipher := testConnectionCipher(t)
+	record := testS3ConnectionRecord(t, cipher, 41, 5, cloudstorage.S3Credentials{AccessKeyID: "AKIAOLD", SecretAccessKey: "old-secret"})
+	store := &fakeConnectionStore{record: record, liveReservation: true}
+	enabled := true
+
+	_, err := updateConnection(t.Context(), store, unexpectedVerifier(t), cipher, 5, 41, updateInput(record, connectionUpdateRequest{
+		Name: "Files", DirectUpload: &enabled,
+	}))
+	if !errors.Is(err, uploads.ErrUploadPending) {
+		t.Fatalf("err = %v, want ErrUploadPending", err)
+	}
+	if len(store.writes) != 0 {
+		t.Fatal("direct upload was persisted during a live upload")
+	}
+
+	store.liveReservation = false
+	if _, err := updateConnection(t.Context(), store, unexpectedVerifier(t), cipher, 5, 41, updateInput(record, connectionUpdateRequest{
+		Name: "Files", DirectUpload: &enabled,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.writes) != 1 {
+		t.Fatalf("writes = %d, want 1", len(store.writes))
+	}
+	if !store.writes[0].RequireIdle {
+		t.Fatal("direct upload write must require an idle connection")
+	}
+	if store.writes[0].Settings == nil || !strings.Contains(*store.writes[0].Settings, `"direct_upload":true`) {
+		t.Fatalf("settings = %v, want direct_upload true", store.writes[0].Settings)
+	}
+	plaintext, err := cipher.Open(41, "s3", store.writes[0].SealedPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(plaintext)
+	var payload cloudstorage.S3CredentialPayload
+	if err := json.Unmarshal(plaintext, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.Settings.DirectUpload {
+		t.Fatal("sealed credential mirror did not receive direct_upload")
+	}
+	if payload.Settings.Bucket != testS3Settings().Bucket || payload.Credentials.AccessKeyID != "AKIAOLD" {
+		t.Fatalf("destination or credentials changed: %#v", payload)
+	}
+}
+
+func TestUpdateConnectionRejectsDirectUploadForOAuth(t *testing.T) {
+	record := connectionRecord{
+		ID: 42, UserID: 5, Provider: "google", DisplayName: "Drive", Status: "active",
+		Settings: `{"folder_id":"root"}`, UpdatedAt: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
+	}
+	store := &fakeConnectionStore{record: record}
+	enabled := true
+
+	_, err := updateConnection(t.Context(), store, unexpectedVerifier(t), nil, 5, 42, updateInput(record, connectionUpdateRequest{
+		Name: "Drive", DirectUpload: &enabled,
+	}))
+	var fieldErr connectionFieldError
+	if !errors.As(err, &fieldErr) || string(fieldErr) != "direct_upload" {
+		t.Fatalf("err = %v, want direct_upload field error", err)
+	}
+	if len(store.writes) != 0 {
+		t.Fatal("an OAuth connection received direct_upload")
+	}
+}
+
+func TestEditConnectionDetailsIncludesDirectUpload(t *testing.T) {
+	cipher := testConnectionCipher(t)
+	settings := testS3Settings()
+	settings.DirectUpload = true
+	record := testS3ConnectionRecordWithSettings(t, cipher, 43, 5, settings, cloudstorage.S3Credentials{AccessKeyID: "AKIA", SecretAccessKey: "secret"})
+	store := &fakeConnectionStore{record: record}
+
+	details, err := editConnectionDetails(t.Context(), store, cipher, 5, 43)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details.S3 == nil || !details.S3.DirectUpload {
+		t.Fatalf("details = %#v", details)
+	}
+}
+
+func TestConnectionWriteRequiresIdleForDirectUpload(t *testing.T) {
+	next := `{"bucket":"b","direct_upload":true}`
+	if !connectionWriteRequiresIdle(`{"bucket":"b"}`, connectionUpdate{Name: "Files", Settings: &next}, false) {
+		t.Fatal("direct_upload change must require an idle connection")
+	}
 }

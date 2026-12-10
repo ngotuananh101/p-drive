@@ -113,3 +113,59 @@ func openedS3Payload(t *testing.T, cipher *CredentialCipher, connectionID int64,
 	}
 	return payload
 }
+
+func TestEditS3DestinationPersistsDirectUploadInBothCopies(t *testing.T) {
+	cipher := newTestCredentialCipher(t, 11)
+	settings := S3Settings{
+		Bucket: "files", Region: "us-east-1", Endpoint: "https://s3.example.com",
+		AddressingStyle: "path", DirectDownload: true, MaxUploadBytes: 4096,
+	}
+	credentials := S3Credentials{AccessKeyID: "key", SecretAccessKey: "secret"}
+	payload, err := json.Marshal(S3CredentialPayload{Settings: settings, Credentials: credentials})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := cipher.Seal(11, "s3", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	enabled := true
+	settingsJSON, editedSealed, err := EditS3Destination(cipher, 11, string(plaintext), sealed, S3Edit{DirectUpload: &enabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit, accessKey, _, err := ResolveS3Details(cipher, 11, settingsJSON, editedSealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !edit.DirectUpload || !edit.DirectDownload || edit.MaxUploadBytes != 4096 || edit.Endpoint != settings.Endpoint {
+		t.Fatalf("edited settings = %#v", edit)
+	}
+	if accessKey != "key" {
+		t.Fatalf("access key = %q", accessKey)
+	}
+	if sealedPayload := openedS3Payload(t, cipher, 11, editedSealed); sealedPayload.Settings != edit {
+		t.Fatalf("sealed settings = %#v, want %#v", sealedPayload.Settings, edit)
+	}
+
+	disabled := false
+	clearedJSON, clearedSealed, err := EditS3Destination(cipher, 11, settingsJSON, editedSealed, S3Edit{DirectUpload: &disabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared, _, _, err := ResolveS3Details(cipher, 11, clearedJSON, clearedSealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.DirectUpload {
+		t.Fatal("direct upload stayed enabled after an explicit false")
+	}
+	if cleared.MaxUploadBytes != 4096 || !cleared.DirectDownload {
+		t.Fatalf("unrelated settings changed: %#v", cleared)
+	}
+}

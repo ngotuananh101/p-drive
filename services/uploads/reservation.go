@@ -238,6 +238,7 @@ var (
 	ErrConnectionInactive   = errors.New("upload connection is not active")
 	ErrCredentialsExpired   = errors.New("upload credentials have expired")
 	ErrUnsupportedTransport = errors.New("upload transport is unsupported for this connection")
+	ErrDirectUploadDisabled = errors.New("direct upload is disabled for this connection")
 	ErrFolderWorkPending    = errors.New("cloud folder work is pending")
 	ErrDestinationPending   = errors.New("upload destination is already reserved")
 	ErrIdempotencyConflict  = errors.New("upload idempotency key was used for another request")
@@ -308,6 +309,10 @@ type BeginCompletionCommand struct {
 }
 
 // FinalizeCommand records a verified completion and indexes the item.
+// ListedParts is the authoritative provider listing when it is available;
+// BrowserParts is optional evidence. Both may be empty for a multipart replay
+// whose pre-claim listing was already validated. Proxy uploads must leave both
+// empty, and browser evidence without an authoritative listing is invalid.
 type FinalizeCommand struct {
 	UserID        int64
 	ConnectionID  int64
@@ -477,17 +482,16 @@ func roundUp(value, multiple int64) int64 {
 	return ceilDiv(value, multiple) * multiple
 }
 
-// ValidateParts compares the provider's authoritative part listing with the
-// plan and the browser-supplied ETags. Extra, missing, reordered, duplicated,
-// or resized parts are rejected before a completion call, so no object can be
-// completed from an unexpected part list.
-func (r Reservation) ValidateParts(listed, browser []Part) error {
+// ValidateAuthoritativeParts compares the provider's authoritative listing
+// with the reserved plan. Extra, missing, reordered, duplicated, or resized
+// parts are rejected before any completion claim.
+func (r Reservation) ValidateAuthoritativeParts(listed []Part) error {
 	plan := r.Plan()
 	if r.Transport != TransportMultipart || plan.PartCount <= 0 {
 		return fmt.Errorf("%w: reservation has no multipart plan", ErrPartMismatch)
 	}
-	if len(listed) != plan.PartCount || len(browser) != plan.PartCount {
-		return fmt.Errorf("%w: expected %d parts, provider listed %d and browser reported %d", ErrPartMismatch, plan.PartCount, len(listed), len(browser))
+	if len(listed) != plan.PartCount {
+		return fmt.Errorf("%w: expected %d parts, provider listed %d", ErrPartMismatch, plan.PartCount, len(listed))
 	}
 	for index, part := range listed {
 		number := index + 1
@@ -501,15 +505,40 @@ func (r Reservation) ValidateParts(listed, browser []Part) error {
 		if part.ETag == "" {
 			return fmt.Errorf("%w: part %d has no ETag", ErrPartMismatch, number)
 		}
-		reported := browser[index]
-		if reported.Number != number || reported.ETag != part.ETag {
-			return fmt.Errorf("%w: browser part %d does not match the provider part", ErrPartMismatch, number)
+	}
+	return nil
+}
+
+// ValidateBrowserEvidence compares optional browser-reported parts with the
+// authoritative listing. Browser evidence is never required: CORS intentionally
+// does not expose ETag, and the provider listing is the authority. If supplied,
+// it must be complete and match the listing exactly.
+func (r Reservation) ValidateBrowserEvidence(listed, browser []Part) error {
+	if len(browser) == 0 {
+		return nil
+	}
+	if len(browser) != len(listed) {
+		return fmt.Errorf("%w: browser reported %d parts for %d listed parts", ErrPartMismatch, len(browser), len(listed))
+	}
+	for index, reported := range browser {
+		expected := listed[index]
+		if reported.Number != expected.Number || reported.ETag != expected.ETag {
+			return fmt.Errorf("%w: browser part %d does not match the provider part", ErrPartMismatch, expected.Number)
 		}
-		if reported.SizeBytes != 0 && reported.SizeBytes != expected {
-			return fmt.Errorf("%w: browser part %d has an unexpected size", ErrPartMismatch, number)
+		if reported.SizeBytes != 0 && reported.SizeBytes != expected.SizeBytes {
+			return fmt.Errorf("%w: browser part %d has an unexpected size", ErrPartMismatch, expected.Number)
 		}
 	}
 	return nil
+}
+
+// ValidateParts validates an authoritative listing and, when present, optional
+// browser evidence. Transport completion uses this full form.
+func (r Reservation) ValidateParts(listed, browser []Part) error {
+	if err := r.ValidateAuthoritativeParts(listed); err != nil {
+		return err
+	}
+	return r.ValidateBrowserEvidence(listed, browser)
 }
 
 func expectedPartSize(plan PartPlan, number int) int64 {
