@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"app/services/cloudstorage"
 )
 
 var testNow = time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
@@ -23,7 +27,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{t: t, store: newFakeStore(), now: testNow}
 	f.service = NewService(f.store)
-	f.service.now = func() time.Time { return f.now }
+	f.service.now = func(context.Context) time.Time { return f.now }
 	f.service.newNonce = func() (string, error) {
 		f.nonces++
 		return fmt.Sprintf("%064d", f.nonces), nil
@@ -69,13 +73,36 @@ func (f *fixture) multipart(name string, size int64) ReserveCommand {
 	return ReserveCommand{Transport: TransportMultipart, ParentID: ptrInt64(3), Name: name, SizeBytes: size, ContentType: "application/octet-stream", IdempotencyKey: f.nextKey()}
 }
 
+// claimSession claims the one permitted provider multipart initiation.
+func (f *fixture) claimSession(reservation Reservation) MultipartSessionClaim {
+	f.t.Helper()
+	claim, err := f.service.BeginMultipartSession(context.Background(), BeginMultipartSessionCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+	})
+	if err != nil {
+		f.t.Fatalf("BeginMultipartSession() error = %v", err)
+	}
+
+	return claim
+}
+
+// attachSession attaches a provider session ID with the claim that authorized it.
+func (f *fixture) attachSession(claim MultipartSessionClaim, sessionID string) (Reservation, error) {
+	return f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
+		UserID:        claim.Reservation.UserID,
+		ConnectionID:  claim.Reservation.ConnectionID,
+		ReservationID: claim.Reservation.ID,
+		SessionID:     sessionID,
+		InitiatedAt:   claim.InitiatedAt,
+	})
+}
+
 func (f *fixture) multipartReady(name string, size int64) Reservation {
 	f.t.Helper()
 	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
 	reservation := f.mustReserve(f.multipart(name, size))
-	attached, err := f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
-		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: "provider-upload-1",
-	})
+	claim := f.claimSession(reservation)
+	attached, err := f.attachSession(claim, "provider-upload-1")
 	if err != nil {
 		f.t.Fatalf("AttachMultipartSession() error = %v", err)
 	}
@@ -379,32 +406,52 @@ func TestAttachMultipartSession(t *testing.T) {
 	f := newFixture(t)
 	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
 	reservation := f.mustReserve(f.multipart("a.bin", 10))
-	attached, err := f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
-		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: "session-1",
-	})
+	claim := f.claimSession(reservation)
+	attached, err := f.attachSession(claim, "session-1")
 	if err != nil {
 		t.Fatalf("AttachMultipartSession() error = %v", err)
 	}
 	if attached.ProviderUploadID != "session-1" {
 		t.Fatalf("ProviderUploadID = %q", attached.ProviderUploadID)
 	}
-	same, err := f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
-		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: "session-1",
-	})
+	same, err := f.attachSession(claim, "session-1")
 	if err != nil || same.ProviderUploadID != "session-1" {
 		t.Fatalf("idempotent attach = %+v, %v", same, err)
 	}
-	_, err = f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
-		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: "session-2",
-	})
+	_, err = f.attachSession(claim, "session-2")
 	requireError(t, err, ErrSessionConflict)
+}
+
+func TestAttachMultipartSessionRequiresInitiationClaim(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	reservation := f.mustReserve(f.multipart("a.bin", 10))
+	_, err := f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: "session-1",
+	})
+	requireError(t, err, ErrInitiationRequired)
+
+	claim := f.claimSession(reservation)
+	stale := claim
+	stale.InitiatedAt = claim.InitiatedAt.Add(time.Second)
+	if _, err := f.attachSession(stale, "session-1"); !errors.Is(err, ErrSessionConflict) {
+		t.Fatalf("stale claim attach error = %v, want ErrSessionConflict", err)
+	}
+	attached, err := f.attachSession(claim, "session-1")
+	if err != nil || attached.ProviderUploadID != "session-1" {
+		t.Fatalf("attach = %+v, %v", attached, err)
+	}
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.ProviderUploadID != "session-1" || stored.InitiationAttemptedAt == nil {
+		t.Fatalf("stored reservation = %+v, want session with the initiation claim", stored)
+	}
 }
 
 func TestAttachMultipartSessionRejectsProxyAndExpired(t *testing.T) {
 	f := newFixture(t)
 	proxy := f.mustReserve(f.proxy("a.txt"))
 	_, err := f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
-		UserID: proxy.UserID, ConnectionID: proxy.ConnectionID, ReservationID: proxy.ID, SessionID: "session-1",
+		UserID: proxy.UserID, ConnectionID: proxy.ConnectionID, ReservationID: proxy.ID, SessionID: "session-1", InitiatedAt: testNow,
 	})
 	requireError(t, err, ErrUnsupportedTransport)
 
@@ -412,7 +459,7 @@ func TestAttachMultipartSessionRejectsProxyAndExpired(t *testing.T) {
 	multipart := f.mustReserve(f.multipart("b.bin", 10))
 	f.advance(MaxMultipartReservationTTL + time.Second)
 	_, err = f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
-		UserID: multipart.UserID, ConnectionID: multipart.ConnectionID, ReservationID: multipart.ID, SessionID: "session-2",
+		UserID: multipart.UserID, ConnectionID: multipart.ConnectionID, ReservationID: multipart.ID, SessionID: "session-2", InitiatedAt: testNow,
 	})
 	requireError(t, err, ErrReservationExpired)
 	stored, _ := f.store.reservation(multipart.ID)
@@ -427,7 +474,7 @@ func TestAttachMultipartSessionValidatesID(t *testing.T) {
 	reservation := f.mustReserve(f.multipart("a.bin", 10))
 	for _, sessionID := range []string{"", "a\nb"} {
 		_, err := f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
-			UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: sessionID,
+			UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: sessionID, InitiatedAt: testNow,
 		})
 		requireError(t, err, ErrInvalidReservation)
 	}
@@ -442,9 +489,8 @@ func TestBeginCompletionRequiresSessionAndMarksAttempt(t *testing.T) {
 	})
 	requireError(t, err, ErrSessionMissing)
 
-	attached, err := f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
-		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: "session-1",
-	})
+	claim := f.claimSession(reservation)
+	attached, err := f.attachSession(claim, "session-1")
 	if err != nil {
 		t.Fatalf("attach = %v", err)
 	}
@@ -460,11 +506,12 @@ func TestBeginCompletionRequiresSessionAndMarksAttempt(t *testing.T) {
 	again, err := f.service.BeginCompletion(context.Background(), BeginCompletionCommand{
 		UserID: attached.UserID, ConnectionID: attached.ConnectionID, ReservationID: attached.ID,
 	})
-	if err != nil {
-		t.Fatalf("second BeginCompletion() error = %v", err)
+	requireError(t, err, ErrCompletionAttempted)
+	if again.ID != begun.ID || again.CompletionAttempted == nil || !again.CompletionAttempted.Equal(*begun.CompletionAttempted) {
+		t.Fatalf("replay = %+v, want the original claimed snapshot %+v", again, begun)
 	}
-	if again.CompletionAttempted == nil || !again.CompletionAttempted.Equal(*begun.CompletionAttempted) {
-		t.Fatalf("attempt marker changed: %v vs %v", again.CompletionAttempted, begun.CompletionAttempted)
+	if again.ProviderUploadID != "session-1" {
+		t.Errorf("replay ProviderUploadID = %q, want session-1", again.ProviderUploadID)
 	}
 }
 
@@ -484,9 +531,8 @@ func TestBeginCompletionRejectsExpiredOrStaleParent(t *testing.T) {
 	f2 := newFixture(t)
 	f2.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
 	multipart := f2.mustReserve(f2.multipart("b.bin", 10))
-	if _, err := f2.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
-		UserID: multipart.UserID, ConnectionID: multipart.ConnectionID, ReservationID: multipart.ID, SessionID: "session-1",
-	}); err != nil {
+	claim := f2.claimSession(multipart)
+	if _, err := f2.attachSession(claim, "session-1"); err != nil {
 		t.Fatalf("attach = %v", err)
 	}
 	f2.store.parents[3] = Parent{ID: 3, ProviderRef: "moved/", Name: "docs"}
@@ -780,6 +826,9 @@ func TestFinalizeIndexFailureLeavesReservationRetryable(t *testing.T) {
 	if stored.Status != StatusPending || stored.CompletionAttempted == nil {
 		t.Fatalf("reservation = %+v, want pending with attempt for retry", stored)
 	}
+	if f.store.rollbackWrites() != 1 {
+		t.Fatalf("rollbacks = %d, want the failed index transaction rolled back", f.store.rollbackWrites())
+	}
 
 	var indexCalls int
 	if _, err := f.service.Finalize(context.Background(), FinalizeCommand{
@@ -948,10 +997,13 @@ func TestBeginCompletionRetryDoesNotDiscardInFlightAttempt(t *testing.T) {
 	f := newFixture(t)
 	reservation := f.proxyReady("retry.txt")
 	f.advance(MaxReservationTTL + time.Second)
-	_, err := f.service.BeginCompletion(context.Background(), BeginCompletionCommand{
+	replay, err := f.service.BeginCompletion(context.Background(), BeginCompletionCommand{
 		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
 	})
-	requireError(t, err, ErrReservationExpired)
+	requireError(t, err, ErrCompletionAttempted)
+	if replay.CompletionAttempted == nil {
+		t.Fatal("replay must return the original claimed snapshot")
+	}
 	stored, _ := f.store.reservation(reservation.ID)
 	if stored.Status != StatusPending || stored.CompletionAttempted == nil {
 		t.Fatalf("reservation = %+v, want pending in-flight attempt", stored)
@@ -971,10 +1023,596 @@ func TestAttachPreservesInFlightCompletionGrace(t *testing.T) {
 	f.advance(MaxMultipartReservationTTL + CompletionGrace/2)
 	_, err := f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
 		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: "other-session",
+		InitiatedAt: *reservation.InitiationAttemptedAt,
 	})
 	requireError(t, err, ErrReservationExpired)
 	stored, _ := f.store.reservation(reservation.ID)
 	if stored.Status != StatusPending || stored.CompletionAttempted == nil {
 		t.Fatalf("reservation = %+v, want pending in-flight attempt", stored)
+	}
+}
+
+// The fake connection lock runs beforeLock while the caller is inside
+// WithConnectionLock, which models a real lock wait. Any liveness, grace, TTL,
+// or credential decision must read the clock after that wait.
+
+func TestReserveReadsClockInsideLock(t *testing.T) {
+	f := newFixture(t)
+	credentialExpiry := testNow.Add(time.Minute)
+	f.store.connection.CredentialExpiresAt = &credentialExpiry
+	f.store.beforeLock = func() { f.now = testNow.Add(2 * time.Minute) }
+
+	_, err := f.reserve(f.proxy("stale-clock.txt"))
+	requireError(t, err, ErrCredentialsExpired)
+	if f.store.count() != 0 {
+		t.Fatal("a credential that expired while waiting for the lock must not create a reservation")
+	}
+}
+
+func TestBeginCompletionReadsClockInsideLock(t *testing.T) {
+	f := newFixture(t)
+	reservation := f.mustReserve(f.proxy("late.txt"))
+	f.store.beforeLock = func() { f.now = testNow.Add(MaxReservationTTL + time.Second) }
+
+	_, err := f.service.BeginCompletion(context.Background(), BeginCompletionCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+	})
+	requireError(t, err, ErrReservationExpired)
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.Status != StatusExpired || stored.CompletionAttempted != nil {
+		t.Fatalf("reservation = %+v, want expired without a completion attempt", stored)
+	}
+}
+
+func TestFinalizeReadsClockInsideLock(t *testing.T) {
+	f := newFixture(t)
+	reservation := f.proxyReady("too-late.txt")
+	f.store.beforeLock = func() { f.now = testNow.Add(MaxReservationTTL + CompletionGrace + time.Second) }
+	var indexCalls int
+	_, err := f.service.Finalize(context.Background(), FinalizeCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+		Object: objectFor(reservation), Index: indexRecorder(1, &indexCalls),
+	})
+	requireError(t, err, ErrReservationExpired)
+	if indexCalls != 0 {
+		t.Fatal("a completion whose grace elapsed while waiting for the lock must not index")
+	}
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.Status != StatusExpired {
+		t.Fatalf("status = %q, want expired", stored.Status)
+	}
+}
+
+func TestGuardMutationReadsClockInsideLock(t *testing.T) {
+	f := newFixture(t)
+	reservation := f.mustReserve(f.proxy("guarded.txt"))
+	f.store.beforeLock = func() { f.now = testNow.Add(MaxReservationTTL + time.Second) }
+
+	if err := f.service.GuardMutation(context.Background(), reservation.UserID, reservation.ConnectionID); err != nil {
+		t.Fatalf("GuardMutation() after the lock wait = %v, want no block", err)
+	}
+}
+
+func TestExpireStaleReadsClockInsideLock(t *testing.T) {
+	f := newFixture(t)
+	first := f.mustReserve(f.proxy("a.txt"))
+	f.store.beforeLock = func() { f.now = testNow.Add(MaxReservationTTL + time.Second) }
+	expired, err := f.service.ExpireStale(context.Background(), first.UserID, first.ConnectionID)
+	if err != nil || expired != 1 {
+		t.Fatalf("ExpireStale() = %d, %v; want 1, nil", expired, err)
+	}
+	stored, _ := f.store.reservation(first.ID)
+	if stored.Status != StatusExpired {
+		t.Fatalf("status = %q, want expired", stored.Status)
+	}
+}
+
+func TestBeginCompletionHasOneWinner(t *testing.T) {
+	f := newFixture(t)
+	reservation := f.mustReserve(f.proxy("race.txt"))
+	const callers = 8
+	results := make([]Reservation, callers)
+	errs := make([]error, callers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for index := range callers {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			<-start
+			results[index], errs[index] = f.service.BeginCompletion(context.Background(), BeginCompletionCommand{
+				UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+			})
+		}(index)
+	}
+	close(start)
+	wg.Wait()
+
+	claimed := 0
+	var attemptedAt time.Time
+	for index := range callers {
+		if errs[index] != nil {
+			continue
+		}
+		claimed++
+		if results[index].CompletionAttempted == nil {
+			t.Fatalf("winner %d has no completion attempt marker", index)
+		}
+		attemptedAt = *results[index].CompletionAttempted
+	}
+	if claimed != 1 {
+		t.Fatalf("claim winners = %d, want exactly 1", claimed)
+	}
+	for index := range callers {
+		if errs[index] == nil {
+			continue
+		}
+		requireError(t, errs[index], ErrCompletionAttempted)
+		if results[index].ID != reservation.ID || results[index].CompletionAttempted == nil ||
+			!results[index].CompletionAttempted.Equal(attemptedAt) {
+			t.Fatalf("loser %d = %+v, want pending original state with attempt %v", index, results[index], attemptedAt)
+		}
+	}
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.CompletionAttempted == nil || !stored.CompletionAttempted.Equal(attemptedAt) {
+		t.Fatalf("stored attempt = %v, want %v", stored.CompletionAttempted, attemptedAt)
+	}
+}
+
+func TestCompletionReplayDoesNotExtendGrace(t *testing.T) {
+	f := newFixture(t)
+	reservation := f.proxyReady("replayed.txt")
+	claimedAt := *reservation.CompletionAttempted
+	f.advance(MaxReservationTTL + CompletionGrace/2)
+
+	replay, err := f.service.BeginCompletion(context.Background(), BeginCompletionCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+	})
+	requireError(t, err, ErrCompletionAttempted)
+	if replay.CompletionAttempted == nil || !replay.CompletionAttempted.Equal(claimedAt) {
+		t.Fatalf("replay attempt = %v, want original %v", replay.CompletionAttempted, claimedAt)
+	}
+	var indexCalls int
+	if _, err := f.service.Finalize(context.Background(), FinalizeCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+		Object: objectFor(reservation), Index: indexRecorder(3, &indexCalls),
+	}); err != nil {
+		t.Fatalf("Finalize() within the original grace = %v", err)
+	}
+}
+
+func TestBeginMultipartSessionClaimsOnce(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	reservation := f.mustReserve(f.multipart("a.bin", 10))
+
+	claim := f.claimSession(reservation)
+	if claim.InitiatedAt.IsZero() {
+		t.Fatal("claim has no initiation marker")
+	}
+	if claim.Reservation.InitiationAttemptedAt == nil || !claim.Reservation.InitiationAttemptedAt.Equal(claim.InitiatedAt) {
+		t.Fatalf("claim reservation = %+v, want the initiation marker %v", claim.Reservation, claim.InitiatedAt)
+	}
+	if claim.Reservation.ProviderUploadID != "" {
+		t.Fatalf("ProviderUploadID = %q, want an unknown session before the provider call", claim.Reservation.ProviderUploadID)
+	}
+
+	replay, err := f.service.BeginMultipartSession(context.Background(), BeginMultipartSessionCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+	})
+	requireError(t, err, ErrInitiationAttempted)
+	if !replay.InitiatedAt.Equal(claim.InitiatedAt) || !replay.Reservation.InitiationAttemptedAt.Equal(claim.InitiatedAt) {
+		t.Fatalf("replay = %+v, want the original initiation %v", replay, claim.InitiatedAt)
+	}
+	if replay.Reservation.ProviderUploadID != "" {
+		t.Fatalf("replay ProviderUploadID = %q, want unknown", replay.Reservation.ProviderUploadID)
+	}
+
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.InitiationAttemptedAt == nil || !stored.InitiationAttemptedAt.Equal(claim.InitiatedAt) {
+		t.Fatalf("stored initiation = %v, want %v", stored.InitiationAttemptedAt, claim.InitiatedAt)
+	}
+}
+
+func TestBeginMultipartSessionHasOneWinner(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	reservation := f.mustReserve(f.multipart("race.bin", 10))
+
+	const callers = 8
+	claims := make([]MultipartSessionClaim, callers)
+	errs := make([]error, callers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for index := range callers {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			<-start
+			claims[index], errs[index] = f.service.BeginMultipartSession(context.Background(), BeginMultipartSessionCommand{
+				UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+			})
+		}(index)
+	}
+	close(start)
+	wg.Wait()
+
+	winner := 0
+	var initiatedAt time.Time
+	for index := range callers {
+		if errs[index] != nil {
+			continue
+		}
+		winner++
+		initiatedAt = claims[index].InitiatedAt
+	}
+	if winner != 1 {
+		t.Fatalf("initiation winners = %d, want exactly 1", winner)
+	}
+	for index := range callers {
+		if errs[index] == nil {
+			continue
+		}
+		requireError(t, errs[index], ErrInitiationAttempted)
+		if !claims[index].InitiatedAt.Equal(initiatedAt) {
+			t.Fatalf("loser %d initiation = %v, want %v", index, claims[index].InitiatedAt, initiatedAt)
+		}
+	}
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.InitiationAttemptedAt == nil || !stored.InitiationAttemptedAt.Equal(initiatedAt) || stored.ProviderUploadID != "" {
+		t.Fatalf("stored reservation = %+v, want one unknown initiation", stored)
+	}
+}
+
+func TestBeginMultipartSessionReturnsKnownSessionState(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	reservation := f.mustReserve(f.multipart("a.bin", 10))
+	claim := f.claimSession(reservation)
+	if _, err := f.attachSession(claim, "session-1"); err != nil {
+		t.Fatalf("attach = %v", err)
+	}
+
+	known, err := f.service.BeginMultipartSession(context.Background(), BeginMultipartSessionCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+	})
+	requireError(t, err, ErrSessionConflict)
+	if known.Reservation.ProviderUploadID != "session-1" {
+		t.Fatalf("known session = %+v, want session-1 to be read", known.Reservation)
+	}
+	if !known.InitiatedAt.Equal(claim.InitiatedAt) {
+		t.Fatalf("known initiation = %v, want %v", known.InitiatedAt, claim.InitiatedAt)
+	}
+}
+
+func TestBeginMultipartSessionTerminalReplayNeverClaims(t *testing.T) {
+	f := newFixture(t)
+	completed := f.multipartReady("done.bin", 10)
+	listed, browser := plannedParts(completed.Plan())
+	var indexCalls int
+	if _, err := f.service.Finalize(context.Background(), FinalizeCommand{
+		UserID: completed.UserID, ConnectionID: completed.ConnectionID, ReservationID: completed.ID,
+		Object: objectFor(completed), ListedParts: listed, BrowserParts: browser,
+		Index: indexRecorder(11, &indexCalls),
+	}); err != nil {
+		t.Fatalf("Finalize() error = %v", err)
+	}
+	initiatedAt := *completed.InitiationAttemptedAt
+	if _, err := f.service.BeginMultipartSession(context.Background(), BeginMultipartSessionCommand{
+		UserID: completed.UserID, ConnectionID: completed.ConnectionID, ReservationID: completed.ID,
+	}); !errors.Is(err, ErrReservationCompleted) {
+		t.Fatalf("completed BeginMultipartSession() error = %v, want ErrReservationCompleted", err)
+	}
+	stored, _ := f.store.reservation(completed.ID)
+	if stored.InitiationAttemptedAt == nil || !stored.InitiationAttemptedAt.Equal(initiatedAt) {
+		t.Fatalf("completed initiation = %v, want the original %v", stored.InitiationAttemptedAt, initiatedAt)
+	}
+
+	f2 := newFixture(t)
+	f2.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	aborted := f2.mustReserve(f2.multipart("abort.bin", 10))
+	f2.claimSession(aborted)
+	if err := f2.service.Abort(context.Background(), AbortCommand{
+		UserID: aborted.UserID, ConnectionID: aborted.ConnectionID, ReservationID: aborted.ID, Reason: "user cancelled",
+	}); err != nil {
+		t.Fatalf("Abort() error = %v", err)
+	}
+	if _, err := f2.service.BeginMultipartSession(context.Background(), BeginMultipartSessionCommand{
+		UserID: aborted.UserID, ConnectionID: aborted.ConnectionID, ReservationID: aborted.ID,
+	}); !errors.Is(err, ErrReservationAborted) {
+		t.Fatalf("aborted BeginMultipartSession() error = %v, want ErrReservationAborted", err)
+	}
+
+	f3 := newFixture(t)
+	f3.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	expiredReservation := f3.mustReserve(f3.multipart("expired.bin", 10))
+	f3.advance(MaxMultipartReservationTTL + time.Second)
+	if _, err := f3.service.BeginMultipartSession(context.Background(), BeginMultipartSessionCommand{
+		UserID: expiredReservation.UserID, ConnectionID: expiredReservation.ConnectionID, ReservationID: expiredReservation.ID,
+	}); !errors.Is(err, ErrReservationExpired) {
+		t.Fatalf("expired BeginMultipartSession() error = %v, want ErrReservationExpired", err)
+	}
+	stale, _ := f3.store.reservation(expiredReservation.ID)
+	if stale.Status != StatusExpired || stale.InitiationAttemptedAt != nil {
+		t.Fatalf("expired reservation = %+v, want expired without an initiation claim", stale)
+	}
+}
+
+func TestInitiationClaimStaysUnknownUntilExpiry(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	reservation := f.mustReserve(f.multipart("unknown.bin", 10))
+	claim := f.claimSession(reservation)
+
+	state, err := f.service.ReservationState(context.Background(), reservation.UserID, reservation.ConnectionID, reservation.ID)
+	if err != nil || state.ProviderUploadID != "" || state.InitiationAttemptedAt == nil {
+		t.Fatalf("ReservationState() = %+v, %v; want an unknown initiated session", state, err)
+	}
+
+	f.advance(MaxMultipartReservationTTL + time.Second)
+	expired, err := f.service.ExpireStale(context.Background(), reservation.UserID, reservation.ConnectionID)
+	if err != nil || expired != 1 {
+		t.Fatalf("ExpireStale() = %d, %v; want the unattempted initiation released", expired, err)
+	}
+	stale, _ := f.store.reservation(reservation.ID)
+	if stale.Status != StatusExpired || stale.ProviderUploadID != "" {
+		t.Fatalf("expired reservation = %+v, want expired with an unchanged unknown session", stale)
+	}
+	if _, err := f.attachSession(claim, "late-session"); !errors.Is(err, ErrReservationExpired) {
+		t.Fatalf("late attach error = %v, want ErrReservationExpired", err)
+	}
+}
+
+func TestBeginMultipartSessionReadsClockInsideLock(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	reservation := f.mustReserve(f.multipart("late.bin", 10))
+	f.store.beforeLock = func() { f.now = testNow.Add(MaxMultipartReservationTTL + time.Second) }
+
+	_, err := f.service.BeginMultipartSession(context.Background(), BeginMultipartSessionCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+	})
+	requireError(t, err, ErrReservationExpired)
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.Status != StatusExpired || stored.InitiationAttemptedAt != nil {
+		t.Fatalf("reservation = %+v, want expired without an initiation claim", stored)
+	}
+}
+
+func TestReserveEnforcesConnectionUploadLimit(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		size     int64
+		wantErr  error
+	}{
+		{"default zero is unlimited", `{}`, 4096, nil},
+		{"explicit zero is unlimited", `{"max_upload_bytes":0}`, 4096, nil},
+		{"malformed legacy setting is unlimited", `{"max_upload_bytes":"1024"}`, 4096, nil},
+		{"exact limit is allowed", `{"max_upload_bytes":4096}`, 4096, nil},
+		{"over limit is rejected", `{"max_upload_bytes":4096}`, 4097, ErrUploadTooLarge},
+		{"stored value above provider max preserves provider max", `{"max_upload_bytes":9223372036854775807}`, cloudstorage.MaxUploadObjectBytes, nil},
+		{"provider object limit still applies", `{}`, cloudstorage.MaxUploadObjectBytes + 1, ErrInvalidReservation},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.store.connection.Settings = test.settings
+			_, err := f.reserve(ReserveCommand{
+				Transport: TransportProxy, Name: "limited.txt", SizeBytes: test.size,
+				ContentType: "text/plain", IdempotencyKey: f.nextKey(),
+			})
+			if test.wantErr == nil {
+				if err != nil {
+					t.Fatalf("Reserve() error = %v", err)
+				}
+				return
+			}
+			requireError(t, err, test.wantErr)
+			if f.store.count() != 0 {
+				t.Fatal("an over-limit upload must not create a reservation")
+			}
+			if f.nonces != 0 {
+				t.Fatal("an over-limit upload must be rejected before a nonce is created")
+			}
+		})
+	}
+}
+
+func TestReserveUploadLimitIsPerConnectionAndProvider(t *testing.T) {
+	for _, provider := range []string{"google", "onedrive", "dropbox", "s3"} {
+		t.Run(provider, func(t *testing.T) {
+			limited := newFixture(t)
+			limited.store.connection.Provider = provider
+			limited.store.connection.Settings = `{"max_upload_bytes":10,"direct_download":true}`
+			_, err := limited.reserve(ReserveCommand{
+				Transport: TransportProxy, Name: "denied.txt", SizeBytes: 11,
+				ContentType: "text/plain", IdempotencyKey: "denied",
+			})
+			requireError(t, err, ErrUploadTooLarge)
+
+			unlimited := newFixture(t)
+			unlimited.store.connection.Provider = provider
+			unlimited.store.connection.Settings = `{"direct_download":true}`
+			if _, err := unlimited.reserve(ReserveCommand{
+				Transport: TransportProxy, Name: "allowed.txt", SizeBytes: 11,
+				ContentType: "text/plain", IdempotencyKey: "allowed",
+			}); err != nil {
+				t.Fatalf("Reserve() without a limit error = %v", err)
+			}
+		})
+	}
+}
+
+func TestReserveReplayDoesNotReauthorizeUnderAShrunkLimit(t *testing.T) {
+	f := newFixture(t)
+	f.store.connection.Settings = `{"max_upload_bytes":10}`
+	command := ReserveCommand{Transport: TransportProxy, Name: "kept.txt", SizeBytes: 10, ContentType: "text/plain", IdempotencyKey: "kept"}
+	first := f.mustReserve(command)
+
+	f.store.connection.Settings = `{"max_upload_bytes":5}`
+	replay := f.mustReserve(command)
+	if replay.ID != first.ID {
+		t.Fatalf("replay = %+v, want the original reservation", replay)
+	}
+	// The replay returns the row so the handler can re-check policy before
+	// issuing a body read or URL; it is not a new authorization.
+	if replay.SizeBytes != 10 || replay.Status != StatusPending {
+		t.Fatalf("replay = %+v, want the original pending size", replay)
+	}
+}
+
+func TestReserveParentRefUsesIndexedNonS3Limit(t *testing.T) {
+	longRef := strings.Repeat("p", 2000)
+	f := newFixture(t)
+	f.store.connection.Provider = "google"
+	f.store.parents[5] = Parent{ID: 5, ProviderRef: longRef, Name: "long"}
+	reservation := f.mustReserve(ReserveCommand{
+		Transport: TransportProxy, ParentID: ptrInt64(5), Name: "under.txt", SizeBytes: 1,
+		ContentType: "text/plain", IdempotencyKey: "non-s3-parent",
+	})
+	if reservation.ParentRef != longRef {
+		t.Fatalf("ParentRef length = %d, want the 2000 byte non-S3 provider reference", len(reservation.ParentRef))
+	}
+
+	over := newFixture(t)
+	over.store.connection.Provider = "google"
+	over.store.parents[5] = Parent{ID: 5, ProviderRef: strings.Repeat("p", 2049), Name: "too-long"}
+	_, err := over.reserve(ReserveCommand{
+		Transport: TransportProxy, ParentID: ptrInt64(5), Name: "over.txt", SizeBytes: 1,
+		ContentType: "text/plain", IdempotencyKey: "over-parent",
+	})
+	requireError(t, err, ErrInvalidReservation)
+	if over.store.count() != 0 {
+		t.Fatal("an over-limit parent reference must not create a reservation")
+	}
+
+	s3 := newFixture(t)
+	s3.store.parents[6] = Parent{ID: 6, ProviderRef: strings.Repeat("a", 1024) + "/", Name: "s3-parent"}
+	_, err = s3.reserve(ReserveCommand{
+		Transport: TransportProxy, ParentID: ptrInt64(6), Name: "key.txt", SizeBytes: 1,
+		ContentType: "text/plain", IdempotencyKey: "s3-key-limit",
+	})
+	requireError(t, err, ErrInvalidReservation)
+}
+
+func TestReserveReplayPropagatesExpiryFailure(t *testing.T) {
+	f := newFixture(t)
+	command := f.proxy("replay.txt")
+	command.IdempotencyKey = "replay-failure"
+	f.mustReserve(command)
+	f.advance(MaxReservationTTL + time.Second)
+	boom := errors.New("mark expired failed")
+	f.store.markErr = boom
+
+	_, err := f.reserve(command)
+	if !errors.Is(err, boom) {
+		t.Fatalf("Reserve() error = %v, want the failed expiry transition", err)
+	}
+	stored, _ := f.store.reservation(1)
+	if stored.Status != StatusPending {
+		t.Fatalf("status = %q, want the failed transition rolled back", stored.Status)
+	}
+}
+
+func TestBeginCompletionPropagatesExpiryFailure(t *testing.T) {
+	f := newFixture(t)
+	reservation := f.mustReserve(f.proxy("late.txt"))
+	f.advance(MaxReservationTTL + time.Second)
+	boom := errors.New("mark expired failed")
+	f.store.markErr = boom
+
+	_, err := f.service.BeginCompletion(context.Background(), BeginCompletionCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("BeginCompletion() error = %v, want the failed expiry transition", err)
+	}
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.Status != StatusPending || stored.CompletionAttempted != nil {
+		t.Fatalf("reservation = %+v, want the failed transition rolled back", stored)
+	}
+}
+
+func TestFinalizePropagatesAbortFailure(t *testing.T) {
+	f2 := newFixture(t)
+	f2.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	staleReservation := f2.multipartReady("stale.bin", 10)
+	f2.store.parents[3] = Parent{ID: 3, ProviderRef: "moved/", Name: "docs"}
+	boom := errors.New("mark aborted failed")
+	f2.store.markErr = boom
+	listed, browser := plannedParts(staleReservation.Plan())
+	_, err := f2.service.Finalize(context.Background(), FinalizeCommand{
+		UserID: staleReservation.UserID, ConnectionID: staleReservation.ConnectionID, ReservationID: staleReservation.ID,
+		Object: objectFor(staleReservation), ListedParts: listed, BrowserParts: browser,
+		Index: indexRecorder(1, new(int)),
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Finalize() error = %v, want the failed abort transition", err)
+	}
+	stored, _ := f2.store.reservation(staleReservation.ID)
+	if stored.Status != StatusPending || stored.CompletionAttempted == nil {
+		t.Fatalf("reservation = %+v, want the failed transition rolled back", stored)
+	}
+}
+
+func TestInitiationClaimIsNotStolenByWallClock(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	reservation := f.mustReserve(f.multipart("stuck.bin", 10))
+	claim := f.claimSession(reservation)
+
+	f.advance(time.Hour)
+	replay, err := f.service.BeginMultipartSession(context.Background(), BeginMultipartSessionCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID,
+	})
+	requireError(t, err, ErrInitiationAttempted)
+	if !replay.InitiatedAt.Equal(claim.InitiatedAt) {
+		t.Fatalf("initiation = %v, want the original claim %v; wall-clock age must not lease it again", replay.InitiatedAt, claim.InitiatedAt)
+	}
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.ProviderUploadID != "" || !stored.InitiationAttemptedAt.Equal(claim.InitiatedAt) {
+		t.Fatalf("stored reservation = %+v, want one unchanged unknown initiation", stored)
+	}
+}
+
+func TestAttachMultipartSessionReadsClockInsideLock(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	reservation := f.mustReserve(f.multipart("late-attach.bin", 10))
+	claim := f.claimSession(reservation)
+	f.store.beforeLock = func() { f.now = testNow.Add(MaxMultipartReservationTTL + time.Second) }
+
+	if _, err := f.attachSession(claim, "late-session"); !errors.Is(err, ErrReservationExpired) {
+		t.Fatalf("AttachMultipartSession() after the lock wait error = %v, want ErrReservationExpired", err)
+	}
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.Status != StatusExpired || stored.ProviderUploadID != "" {
+		t.Fatalf("reservation = %+v, want expired without a bound provider session", stored)
+	}
+
+	// The committed expiry stays authoritative: a later attach with the same
+	// claim must not bind a provider session ID either.
+	if _, err := f.attachSession(claim, "later-session"); !errors.Is(err, ErrReservationExpired) {
+		t.Fatalf("later AttachMultipartSession() error = %v, want ErrReservationExpired", err)
+	}
+	retried, _ := f.store.reservation(reservation.ID)
+	if retried.Status != StatusExpired || retried.ProviderUploadID != "" {
+		t.Fatalf("later reservation = %+v, want expired without a provider session", retried)
+	}
+}
+
+func TestAbortReadsClockInsideLock(t *testing.T) {
+	f := newFixture(t)
+	reservation := f.mustReserve(f.proxy("late-abort.txt"))
+	f.store.beforeLock = func() { f.now = testNow.Add(MaxReservationTTL + time.Second) }
+
+	err := f.service.Abort(context.Background(), AbortCommand{
+		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, Reason: "user cancelled",
+	})
+	requireError(t, err, ErrReservationExpired)
+	stored, _ := f.store.reservation(reservation.ID)
+	if stored.Status != StatusExpired {
+		t.Fatalf("status = %q, want expired; a stale time must not abort a live-at-capture row into a different terminal state", stored.Status)
 	}
 }

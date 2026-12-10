@@ -13,6 +13,7 @@ import (
 	"app/models"
 	"app/services"
 	"app/services/cloudstorage"
+	"app/services/uploads"
 )
 
 type fileInput struct {
@@ -75,15 +76,27 @@ func mutate(r *web.Request, status int, apply cloudMutation) *web.Response {
 		if account.Status != "active" {
 			return 0, errCloudInactive
 		}
+		// Proxy and direct uploads reserve their destination separately and must
+		// never enter this generic mutation path; the reservation is their guard.
+		if err := guardPendingUpload(ctx, connectionID); err != nil {
+			return 0, err
+		}
 		files, err := cloudstorage.ResolveFiles(services.From(r).CloudCredentials, connectionID, account.Provider, account.Settings, account.EncryptedPayload, account.ExpiresAt)
 		if err != nil {
 			return 0, err
 		}
 		return apply(ctx, files, connectionID, input)
 	})
+	if err != nil {
+		return mutationFailure(err)
+	}
+	return web.JSON(map[string]int64{"id": itemID}).WithStatus(status)
+}
+
+func mutationFailure(err error) *web.Response {
 	switch {
-	case err == nil:
-		return web.JSON(map[string]int64{"id": itemID}).WithStatus(status)
+	case errors.Is(err, uploads.ErrUploadPending):
+		return pendingUploadFailure()
 	case errors.Is(err, errMissingFile):
 		return web.Invalid("file", "Choose a file to upload.")
 	case errors.Is(err, cloudstorage.ErrInvalidName):

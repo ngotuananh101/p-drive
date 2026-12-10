@@ -37,3 +37,22 @@ func TestCloudUploadReservationsExpiryWindowIsTransportSpecific(t *testing.T) {
 		t.Fatal("reservation table lost the minimum lifetime check")
 	}
 }
+
+func TestCloudUploadReservationsDefensiveChecks(t *testing.T) {
+	for _, fragment := range []string{
+		"initiation_attempted_at timestamptz",
+		"check (parent_id is null or parent_id > 0)",
+		"check (octet_length(parent_ref) <= case when provider = 's3' then 1024 else 2048 end)",
+		"check (transport <> 'multipart' or provider = 's3')",
+		"check (status <> 'completed' or (completed_at is not null and item_id is not null and completion_attempted_at is not null))",
+		"cloud_upload_reservations_pending_initiation",
+		"where status = 'pending' and provider_upload_id = '' and initiation_attempted_at is not null",
+	} {
+		if !strings.Contains(cloudUploadReservationsTableSQL, fragment) && !strings.Contains(cloudUploadReservationsPendingInitiationIndexSQL, fragment) {
+			t.Errorf("migration source is missing %q", fragment)
+		}
+	}
+	if strings.Contains(cloudUploadReservationsTableSQL, "check (octet_length(parent_ref) <= 1024)") {
+		t.Error("parent_ref still has the old 1024-only check; non-S3 provider refs index up to 2048")
+	}
+}

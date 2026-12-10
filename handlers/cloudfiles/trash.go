@@ -11,6 +11,7 @@ import (
 	"app/models"
 	"app/services"
 	"app/services/cloudstorage"
+	"app/services/uploads"
 	"go.laravel.com/db"
 	"go.laravel.com/web"
 )
@@ -37,6 +38,10 @@ func s3MutationFailure(err error) *web.Response {
 		code, status = "delete_denied", http.StatusForbidden
 	case errors.Is(err, cloudstorage.ErrS3CopySize):
 		code, status = "copy_size", http.StatusUnprocessableEntity
+	// A pending reservation waits until after the existing provider failures so
+	// a joined partial state is never reported as a harmless retry.
+	case errors.Is(err, uploads.ErrUploadPending):
+		code, status = "uploads_pending", http.StatusConflict
 	case errors.Is(err, cloudstorage.ErrConflict):
 		code, status = "conflict", http.StatusConflict
 	case errors.Is(err, cloudstorage.ErrInvalidName), errors.Is(err, cloudstorage.ErrInvalidRef), errors.Is(err, cloudstorage.ErrInvalidTarget):
@@ -89,6 +94,9 @@ func PermanentlyDeleteFile(r *web.Request) *web.Response {
 		if err != nil {
 			return 0, err
 		}
+		if err := guardPendingUpload(ctx, id); err != nil {
+			return 0, err
+		}
 		source, err := db.SelectOne[struct{ Name, ProviderRef string }](ctx, "select name,provider_ref from cloud_items where connection_id=? and id=? and kind='file'", id, item)
 		if err != nil {
 			return 0, err
@@ -132,6 +140,9 @@ func TrashFile(r *web.Request) *web.Response {
 		if _, err := lockS3(r, ctx, id); err != nil {
 			return checkpoint{}, err
 		}
+		if err := guardPendingUpload(ctx, id); err != nil {
+			return checkpoint{}, err
+		}
 		src, err := db.SelectOne[trashSource](ctx, "select name,provider_ref,parent_id from cloud_items where connection_id=? and id=? and kind='file'", id, item)
 		if err != nil {
 			return checkpoint{}, err
@@ -157,11 +168,20 @@ func TrashFile(r *web.Request) *web.Response {
 	if err != nil {
 		return s3MutationFailure(err)
 	}
-	type outcome struct{ providerErr error }
+	type outcome struct{ providerErr, uploadPending error }
 	latest, err := db.TransactionValue(ctx, func(ctx context.Context) (outcome, error) {
 		client, err := lockS3(r, ctx, id)
 		if err != nil {
 			return outcome{}, err
+		}
+		// A reservation can be created between the checkpoint and this
+		// transaction, so re-check before the provider move and undo the
+		// checkpoint instead of leaving a file that can never be trashed.
+		if guardErr := guardPendingUpload(ctx, id); guardErr != nil {
+			if _, cleanupErr := db.Exec(ctx, "delete from cloud_trash_entries where connection_id=? and id=? and state='moving'", id, cp.ID); cleanupErr != nil {
+				return outcome{}, errors.Join(guardErr, cleanupErr)
+			}
+			return outcome{uploadPending: guardErr}, nil
 		}
 		source, err := db.SelectOne[string](ctx, "select provider_ref from cloud_items where connection_id=? and id=? and kind='file'", id, item)
 		if err != nil || source != cp.Source {
@@ -174,7 +194,7 @@ func TrashFile(r *web.Request) *web.Response {
 			} else {
 				_, err = db.Exec(ctx, "update cloud_trash_entries set state='failed',last_error_code='partial',updated_at=now() where connection_id=? and id=?", id, cp.ID)
 			}
-			return outcome{remoteErr}, err
+			return outcome{providerErr: remoteErr}, err
 		}
 		if _, err = db.Exec(ctx, "delete from cloud_items where connection_id=? and id=?", id, item); err != nil {
 			return outcome{}, err
@@ -184,6 +204,9 @@ func TrashFile(r *web.Request) *web.Response {
 	})
 	if err != nil {
 		return s3MutationFailure(errors.Join(cloudstorage.ErrS3Partial, err))
+	}
+	if latest.uploadPending != nil {
+		return pendingUploadFailure()
 	}
 	if latest.providerErr != nil {
 		return s3MutationFailure(latest.providerErr)
@@ -239,6 +262,9 @@ func RestoreTrash(r *web.Request) *web.Response {
 	_, err = db.TransactionValue(ctx, func(ctx context.Context) (int64, error) {
 		client, err := lockS3(r, ctx, id)
 		if err != nil {
+			return 0, err
+		}
+		if err := guardPendingUpload(ctx, id); err != nil {
 			return 0, err
 		}
 		entry, err := db.SelectOne[trashEntry](ctx, "select id,original_name,original_parent_id,original_parent_ref,trash_ref,state,purge_after from cloud_trash_entries where connection_id=? and id=? and right(trash_ref,1)<>'/' and state in ('trashed','moving','failed')", id, item)

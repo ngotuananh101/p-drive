@@ -65,6 +65,9 @@ func queueFolderOperation(r *web.Request, restoring bool) *web.Response {
 		if _, err := lockS3(r, ctx, connectionID); err != nil {
 			return 0, err
 		}
+		if err := guardPendingUpload(ctx, connectionID); err != nil {
+			return 0, err
+		}
 		settings, err := db.SelectOne[string](ctx, "select settings::text from cloud_connections where id=?", connectionID)
 		if err != nil {
 			return 0, err

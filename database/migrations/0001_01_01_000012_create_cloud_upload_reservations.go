@@ -28,6 +28,7 @@ const cloudUploadReservationsTableSQL = `create table cloud_upload_reservations 
  part_size bigint not null default 0 check (part_size >= 0),
  part_count integer not null default 0 check (part_count between 0 and 10000),
  provider_upload_id text not null default '' check (octet_length(provider_upload_id) <= 2048),
+ initiation_attempted_at timestamptz,
  status text not null default 'pending' check (status in ('pending','completed','aborted','expired')),
  completion_attempted_at timestamptz,
  expires_at timestamptz not null,
@@ -38,13 +39,23 @@ const cloudUploadReservationsTableSQL = `create table cloud_upload_reservations 
  updated_at timestamptz not null default now(),
  check (expires_at >= created_at + interval '1 second'),
  check (expires_at <= created_at + case when transport = 'proxy' then interval '600 seconds' else interval '86400 seconds' end),
- check (octet_length(parent_ref) <= 1024),
+ check (parent_id is null or parent_id > 0),
+ check (octet_length(parent_ref) <= case when provider = 's3' then 1024 else 2048 end),
  check (octet_length(destination_ref) <= 1024),
+ check (transport <> 'multipart' or provider = 's3'),
  check (transport <> 'multipart' or (part_count > 0 and part_size > 0 and destination_ref <> '')),
  check (transport <> 'proxy' or (part_count = 0 and part_size = 0)),
- check (status <> 'completed' or (completed_at is not null and item_id is not null)),
+ check (status <> 'completed' or (completed_at is not null and item_id is not null and completion_attempted_at is not null)),
  check (status <> 'aborted' or failure_code <> '')
 )`
+
+// cloudUploadReservationsPendingInitiationIndexSQL supports lookups for
+// abandoned provider initiations: a pending row with a durable initiation claim
+// and no known session ID must stay unknown until cancel or lazy expiry, never
+// be initiated a second time.
+const cloudUploadReservationsPendingInitiationIndexSQL = `create index cloud_upload_reservations_pending_initiation
+ on cloud_upload_reservations(connection_id, initiation_attempted_at)
+ where status = 'pending' and provider_upload_id = '' and initiation_attempted_at is not null`
 
 // createCloudUploadReservations stores the durable destination and provenance
 // for one upload attempt. A pending row reserves one destination name so two
@@ -74,6 +85,11 @@ func createCloudUploadReservations(ctx context.Context) error {
 	}
 	if _, err = db.Exec(ctx, `create unique index cloud_upload_reservations_idempotency_unique
  on cloud_upload_reservations(user_id, connection_id, idempotency_key)`); err != nil {
+		return err
+	}
+	// Reconciliation scans find pending initiations whose provider session ID was
+	// never attached, so an ambiguous initiation is not silently retried.
+	if _, err = db.Exec(ctx, cloudUploadReservationsPendingInitiationIndexSQL); err != nil {
 		return err
 	}
 	// Expiry sweeps and finalize predicates both filter on pending rows.

@@ -17,7 +17,7 @@ func NewPostgresStore() Store {
 	return PostgresStore{}
 }
 
-const reservationColumns = `id,user_id,connection_id,provider,transport,parent_id,parent_ref,name,destination_ref,size_bytes,content_type,nonce,idempotency_key,part_size,part_count,provider_upload_id,status,completion_attempted_at,expires_at,completed_at,item_id,failure_code,created_at,updated_at`
+const reservationColumns = `id,user_id,connection_id,provider,transport,parent_id,parent_ref,name,destination_ref,size_bytes,content_type,nonce,idempotency_key,part_size,part_count,provider_upload_id,initiation_attempted_at,status,completion_attempted_at,expires_at,completed_at,item_id,failure_code,created_at,updated_at`
 
 type connectionRow struct {
 	ID        int64
@@ -29,58 +29,60 @@ type connectionRow struct {
 }
 
 type reservationRow struct {
-	ID                  int64
-	UserID              int64
-	ConnectionID        int64
-	Provider            string
-	Transport           string
-	ParentID            *int64
-	ParentRef           string
-	Name                string
-	DestinationRef      string
-	SizeBytes           int64
-	ContentType         string
-	Nonce               string
-	IdempotencyKey      string
-	PartSize            int64
-	PartCount           int
-	ProviderUploadID    string
-	Status              string
-	CompletionAttempted *time.Time `db:"completion_attempted_at"`
-	ExpiresAt           time.Time
-	CompletedAt         *time.Time
-	ItemID              *int64
-	FailureCode         string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	ID                    int64
+	UserID                int64
+	ConnectionID          int64
+	Provider              string
+	Transport             string
+	ParentID              *int64
+	ParentRef             string
+	Name                  string
+	DestinationRef        string
+	SizeBytes             int64
+	ContentType           string
+	Nonce                 string
+	IdempotencyKey        string
+	PartSize              int64
+	PartCount             int
+	ProviderUploadID      string
+	InitiationAttemptedAt *time.Time `db:"initiation_attempted_at"`
+	Status                string
+	CompletionAttempted   *time.Time `db:"completion_attempted_at"`
+	ExpiresAt             time.Time
+	CompletedAt           *time.Time
+	ItemID                *int64
+	FailureCode           string
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 func (row reservationRow) reservation() Reservation {
 	return Reservation{
-		ID:                  row.ID,
-		UserID:              row.UserID,
-		ConnectionID:        row.ConnectionID,
-		Provider:            row.Provider,
-		Transport:           TransportKind(row.Transport),
-		ParentID:            row.ParentID,
-		ParentRef:           row.ParentRef,
-		Name:                row.Name,
-		DestinationRef:      row.DestinationRef,
-		SizeBytes:           row.SizeBytes,
-		ContentType:         row.ContentType,
-		Nonce:               row.Nonce,
-		IdempotencyKey:      row.IdempotencyKey,
-		PartSize:            row.PartSize,
-		PartCount:           row.PartCount,
-		ProviderUploadID:    row.ProviderUploadID,
-		Status:              Status(row.Status),
-		CompletionAttempted: row.CompletionAttempted,
-		ExpiresAt:           row.ExpiresAt,
-		CompletedAt:         row.CompletedAt,
-		ItemID:              row.ItemID,
-		FailureCode:         row.FailureCode,
-		CreatedAt:           row.CreatedAt,
-		UpdatedAt:           row.UpdatedAt,
+		ID:                    row.ID,
+		UserID:                row.UserID,
+		ConnectionID:          row.ConnectionID,
+		Provider:              row.Provider,
+		Transport:             TransportKind(row.Transport),
+		ParentID:              row.ParentID,
+		ParentRef:             row.ParentRef,
+		Name:                  row.Name,
+		DestinationRef:        row.DestinationRef,
+		SizeBytes:             row.SizeBytes,
+		ContentType:           row.ContentType,
+		Nonce:                 row.Nonce,
+		IdempotencyKey:        row.IdempotencyKey,
+		PartSize:              row.PartSize,
+		PartCount:             row.PartCount,
+		ProviderUploadID:      row.ProviderUploadID,
+		InitiationAttemptedAt: row.InitiationAttemptedAt,
+		Status:                Status(row.Status),
+		CompletionAttempted:   row.CompletionAttempted,
+		ExpiresAt:             row.ExpiresAt,
+		CompletedAt:           row.CompletedAt,
+		ItemID:                row.ItemID,
+		FailureCode:           row.FailureCode,
+		CreatedAt:             row.CreatedAt,
+		UpdatedAt:             row.UpdatedAt,
 	}
 }
 
@@ -172,14 +174,14 @@ func (l postgresLocked) ParentSnapshot(ctx context.Context, parentID int64) (Par
 
 func (l postgresLocked) CreateReservation(ctx context.Context, reservation Reservation) (Reservation, error) {
 	row, err := db.SelectOne[reservationRow](ctx, `insert into cloud_upload_reservations
- (user_id,connection_id,provider,transport,parent_id,parent_ref,name,destination_ref,size_bytes,content_type,nonce,idempotency_key,part_size,part_count,provider_upload_id,status,completion_attempted_at,expires_at,completed_at,item_id,failure_code,created_at,updated_at)
- values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ (user_id,connection_id,provider,transport,parent_id,parent_ref,name,destination_ref,size_bytes,content_type,nonce,idempotency_key,part_size,part_count,provider_upload_id,initiation_attempted_at,status,completion_attempted_at,expires_at,completed_at,item_id,failure_code,created_at,updated_at)
+ values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
  returning `+reservationColumns,
 		reservation.UserID, reservation.ConnectionID, reservation.Provider, string(reservation.Transport),
 		optionalParent(reservation.ParentID), reservation.ParentRef, reservation.Name, reservation.DestinationRef,
 		reservation.SizeBytes, reservation.ContentType, reservation.Nonce, reservation.IdempotencyKey,
-		reservation.PartSize, reservation.PartCount, reservation.ProviderUploadID, string(reservation.Status),
-		reservation.CompletionAttempted, reservation.ExpiresAt, reservation.CompletedAt, reservation.ItemID,
+		reservation.PartSize, reservation.PartCount, reservation.ProviderUploadID, reservation.InitiationAttemptedAt,
+		string(reservation.Status), reservation.CompletionAttempted, reservation.ExpiresAt, reservation.CompletedAt, reservation.ItemID,
 		reservation.FailureCode, reservation.CreatedAt, reservation.UpdatedAt)
 	if db.IsUniqueViolation(err) {
 		return Reservation{}, fmt.Errorf("%w: destination, idempotency key, or nonce already exists", ErrUniqueConflict)
@@ -202,9 +204,25 @@ func (l postgresLocked) FindReservation(ctx context.Context, id int64) (Reservat
 	return row.reservation(), nil
 }
 
-func (l postgresLocked) MarkMultipartSession(ctx context.Context, id int64, sessionID string, at time.Time) (bool, error) {
+func (l postgresLocked) MarkInitiationAttempted(ctx context.Context, id int64, at time.Time) (bool, error) {
+	// One durable initiation claim. The marker is never cleared or retried
+	// automatically; an ambiguous provider initiation stays unknown.
+	result, err := db.Exec(ctx, `update cloud_upload_reservations
+ set initiation_attempted_at=?,updated_at=?
+ where id=? and connection_id=? and status='pending' and initiation_attempted_at is null
+   and expires_at > ?`, at, at, id, l.connection.ID, at)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+
+	return affected == 1, err
+}
+
+func (l postgresLocked) MarkMultipartSession(ctx context.Context, id int64, sessionID string, initiatedAt, at time.Time) (bool, error) {
+	// Only the winning initiation claimant may attach the provider session ID.
 	result, err := db.Exec(ctx, `update cloud_upload_reservations set provider_upload_id=?,updated_at=?
- where id=? and connection_id=? and status='pending' and provider_upload_id=''`, sessionID, at, id, l.connection.ID)
+ where id=? and connection_id=? and status='pending' and provider_upload_id='' and initiation_attempted_at=?`, sessionID, at, id, l.connection.ID, initiatedAt)
 	if err != nil {
 		return false, err
 	}
@@ -214,9 +232,12 @@ func (l postgresLocked) MarkMultipartSession(ctx context.Context, id int64, sess
 }
 
 func (l postgresLocked) MarkCompletionAttempted(ctx context.Context, id int64, at time.Time) (bool, error) {
+	// One durable claim: only the caller that sets completion_attempted_at may
+	// authorize a provider completion. A second caller must reconcile by Stat.
 	result, err := db.Exec(ctx, `update cloud_upload_reservations
- set completion_attempted_at=coalesce(completion_attempted_at,?),updated_at=?
- where id=? and connection_id=? and status='pending' and expires_at > ?`, at, at, id, l.connection.ID, at)
+ set completion_attempted_at=?,updated_at=?
+ where id=? and connection_id=? and status='pending' and completion_attempted_at is null
+   and expires_at > ?`, at, at, id, l.connection.ID, at)
 	if err != nil {
 		return false, err
 	}

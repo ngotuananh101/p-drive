@@ -20,6 +20,7 @@ import (
 	"app/models"
 	"app/services"
 	"app/services/cloudstorage"
+	"app/services/uploads"
 )
 
 type connectionRecord struct {
@@ -79,6 +80,10 @@ type connectionUpdate struct {
 	ExpectedRevision string
 	Settings         *string
 	SealedPayload    []byte
+	// RequireIdle makes the store reject the write while a live upload
+	// reservation is pending. It is set for credential rotation and for
+	// settings changes that could move or re-authorize a pinned transport.
+	RequireIdle bool
 }
 
 func matchesExpectedState(current connectionRecord, update connectionUpdate) bool {
@@ -291,7 +296,9 @@ func updateConnection(ctx context.Context, store connectionStore, verifierFor re
 		if err != nil {
 			return connection{}, connectionFieldError("max_upload_bytes")
 		}
-		return store.Update(ctx, connectionID, userID, connectionUpdate{Name: plan.Name, ExpectedRevision: plan.Revision, Settings: &settingsJSON})
+		update := connectionUpdate{Name: plan.Name, ExpectedRevision: plan.Revision, Settings: &settingsJSON}
+		update.RequireIdle = connectionWriteRequiresIdle(stored.Settings, update, false)
+		return store.Update(ctx, connectionID, userID, update)
 	}
 	// Never rotate credentials while a disconnect (or any non-active state) is
 	// in progress; name-only edits and the download setting remain available.
@@ -334,6 +341,11 @@ func updateConnection(ctx context.Context, store connectionStore, verifierFor re
 	if plan.DirectDownload != nil || plan.MaxUploadBytes != nil {
 		update.Settings = &settingsJSON
 	}
+	// The transfer preferences are safe to change during an upload: they never
+	// redirect the pinned transport, and each provider call re-resolves the
+	// current sealed settings. Any other settings change or credential rotation
+	// waits until no reservation is pending.
+	update.RequireIdle = connectionWriteRequiresIdle(stored.Settings, update, plan.Rotate)
 	// The store rechecks this revision under a row lock, so a write racing the
 	// provider verification still fails instead of persisting stale secrets.
 	return store.Update(ctx, connectionID, userID, update)
@@ -400,6 +412,13 @@ func (dbConnectionStore) Update(ctx context.Context, connectionID, userID int64,
 		}
 		if !matchesExpectedState(current, update) {
 			return connection{}, errConnectionConflict
+		}
+		// The reservation check shares this transaction and row lock, so a
+		// credential or destination write cannot slip past a concurrent Reserve.
+		if update.RequireIdle {
+			if err := guardPendingUpload(ctx, connectionID); err != nil {
+				return connection{}, err
+			}
 		}
 		if update.SealedPayload != nil {
 			result, err := db.Exec(ctx, `update cloud_credentials set encrypted_payload=?, updated_at=now()
@@ -489,6 +508,8 @@ func updateFailure(err error) *web.Response {
 		return safeFailure("unavailable", http.StatusServiceUnavailable)
 	case errors.Is(err, errCredentialVerification):
 		return invalidField("credentials")
+	case errors.Is(err, uploads.ErrUploadPending):
+		return pendingUploadFailure()
 	case errors.As(err, &fieldErr):
 		return invalidField(string(fieldErr))
 	default:

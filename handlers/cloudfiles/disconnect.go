@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"app/models"
+	"app/services/uploads"
 	"go.laravel.com/db"
 	"go.laravel.com/web"
 )
@@ -75,6 +76,11 @@ func disconnectConnection(ctx context.Context, userID, connectionID int64, confi
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		target, err := lockConnectionForDelete(ctx, userID, connectionID)
 		if err != nil {
+			return err
+		}
+		// Deleting the connection cascades its reservations, so a live upload
+		// must block the delete until it is completed, aborted, or expired.
+		if err := guardPendingUpload(ctx, connectionID); err != nil {
 			return err
 		}
 		if target.HasTrash, err = db.Table("cloud_trash_entries").WhereEq("connection_id", connectionID).Exists(ctx); err != nil {
@@ -149,6 +155,8 @@ func deleteFailure(err error) *web.Response {
 		return safeFailure("trash_pending", http.StatusConflict)
 	case errors.Is(err, errConnectionOperationsPending):
 		return safeFailure("operations_pending", http.StatusConflict)
+	case errors.Is(err, uploads.ErrUploadPending):
+		return pendingUploadFailure()
 	case db.FailureOf(err) == db.LockTimeout:
 		return safeFailure("busy", http.StatusConflict)
 	case errors.As(err, &fieldErr):

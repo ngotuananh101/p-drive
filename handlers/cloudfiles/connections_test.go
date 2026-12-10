@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"app/services/cloudstorage"
+	"app/services/uploads"
 )
 
 func TestConnectionRecordOwnershipPredicate(t *testing.T) {
@@ -765,11 +766,12 @@ func TestUpdateConnectionMapsUnreadableStoredConfigSafely(t *testing.T) {
 }
 
 type fakeConnectionStore struct {
-	record      connectionRecord
-	findErr     error
-	updateErr   error
-	updateCalls []connectionUpdate
-	writes      []connectionUpdate
+	record          connectionRecord
+	findErr         error
+	updateErr       error
+	liveReservation bool
+	updateCalls     []connectionUpdate
+	writes          []connectionUpdate
 }
 
 func (s *fakeConnectionStore) FindOwned(context.Context, int64, int64) (connectionRecord, error) {
@@ -786,6 +788,9 @@ func (s *fakeConnectionStore) Update(_ context.Context, connectionID, _ int64, u
 	}
 	if !matchesExpectedState(s.record, update) {
 		return connection{}, errConnectionConflict
+	}
+	if update.RequireIdle && s.liveReservation {
+		return connection{}, uploads.ErrUploadPending
 	}
 	s.writes = append(s.writes, update)
 	return connection{ID: connectionID, Provider: s.record.Provider, DisplayName: update.Name, Status: s.record.Status}, nil

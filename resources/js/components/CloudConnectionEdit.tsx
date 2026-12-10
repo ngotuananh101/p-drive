@@ -1,6 +1,7 @@
 import { Button, FieldError, Form, Input, Label, Modal, Switch, TextField } from '@heroui/react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { CloudConnectionCorsPanel } from './CloudConnectionCORS';
 import { PendingButton } from './PendingButton';
 import { WorkspaceIcon, type CloudConnection, type CloudProvider } from './workspace';
 
@@ -401,6 +402,8 @@ export function CloudEditForm({
     session,
     loadState,
     pending,
+    corsApplyPending = false,
+    renderCorsControls,
     onNameChange,
     onAccessKeyChange,
     onSecretKeyChange,
@@ -413,6 +416,8 @@ export function CloudEditForm({
     session: CloudEditSession;
     loadState: CloudEditLoadState;
     pending: boolean;
+    corsApplyPending?: boolean;
+    renderCorsControls?: () => ReactNode;
     onNameChange: (value: string) => void;
     onAccessKeyChange: (value: string) => void;
     onSecretKeyChange: (value: string) => void;
@@ -426,9 +431,12 @@ export function CloudEditForm({
     const ready = loadState.status === 'ready' && details !== null;
     const rotation = cloudEditRotationState(connection, details, session.rotationBlocked);
     const s3 = details?.s3;
+    // A CORS apply changes the same bucket configuration, so the connection form
+    // stays locked until the apply settles; previewing never blocks saving.
+    const locked = pending || corsApplyPending;
 
     return (
-        <Form onSubmit={onSubmit} autoComplete="off" className="grid w-full gap-0" aria-busy={pending}>
+        <Form onSubmit={onSubmit} autoComplete="off" className="grid w-full gap-0" aria-busy={locked}>
             <div className="grid gap-4 px-4 py-5 sm:px-6">
                 {loadState.status === 'loading' && (
                     <p role="status" className={noticeClass}>
@@ -476,7 +484,7 @@ export function CloudEditForm({
                             value={session.name}
                             onChange={onNameChange}
                             isRequired
-                            isReadOnly={pending}
+                            isReadOnly={locked}
                             isInvalid={session.fieldError === 'name'}
                             className={fieldClass}
                         >
@@ -512,7 +520,7 @@ export function CloudEditForm({
                                         id="cloud-edit-direct-download"
                                         isSelected={session.directDownload}
                                         onChange={onDirectDownloadChange}
-                                        isDisabled={pending}
+                                        isDisabled={locked}
                                         aria-describedby="cloud-edit-direct-download-hint"
                                         className="w-full"
                                     >
@@ -527,6 +535,8 @@ export function CloudEditForm({
                                         {t('cloudEdit.directDownloadHint')}
                                     </p>
                                 </div>
+
+                                {renderCorsControls && connection.status === 'active' && renderCorsControls()}
 
                                 <TextField value={s3.access_key_id} isReadOnly className={fieldClass}>
                                     <Label className="text-xs font-bold">{t('cloudEdit.currentAccessKey')}</Label>
@@ -549,7 +559,7 @@ export function CloudEditForm({
                                                 name="access_key"
                                                 value={session.accessKey}
                                                 onChange={onAccessKeyChange}
-                                                isReadOnly={pending}
+                                                isReadOnly={locked}
                                                 isInvalid={session.fieldError === 'access_key'}
                                                 className={fieldClass}
                                             >
@@ -571,7 +581,7 @@ export function CloudEditForm({
                                                 name="secret_key"
                                                 value={session.secretKey}
                                                 onChange={onSecretKeyChange}
-                                                isReadOnly={pending}
+                                                isReadOnly={locked}
                                                 isInvalid={session.fieldError === 'secret_key'}
                                                 className={fieldClass}
                                             >
@@ -628,7 +638,7 @@ export function CloudEditForm({
                 <Button
                     type="button"
                     variant="secondary"
-                    isDisabled={pending}
+                    isDisabled={locked}
                     onPress={onClose}
                     className="pdrive-button pdrive-button--secondary"
                 >
@@ -638,7 +648,7 @@ export function CloudEditForm({
                     <PendingButton
                         type="submit"
                         isPending={pending}
-                        isDisabled={pending || !details.revision}
+                        isDisabled={locked || !details.revision}
                         className="pdrive-button pdrive-button--primary"
                     >
                         {t(pending ? 'cloudEdit.saving' : 'cloudEdit.save')}
@@ -669,7 +679,10 @@ export function CloudConnectionEditDialog({
     const [session, setSession] = useState<CloudEditSession>(initialCloudEditSession);
     const [loadState, setLoadState] = useState<CloudEditLoadState>({ status: 'loading' });
     const [pending, setPending] = useState(false);
+    const [corsApplyPending, setCorsApplyPending] = useState(false);
     const [reloadKey, setReloadKey] = useState(0);
+    const locked = pending || corsApplyPending;
+    const handleCorsApplyPending = useCallback((busy: boolean) => setCorsApplyPending(busy), []);
 
     useEffect(() => {
         const current = loader.current;
@@ -679,6 +692,7 @@ export function CloudConnectionEditDialog({
             setSession(initialCloudEditSession());
             setLoadState({ status: 'loading' });
             setPending(false);
+            setCorsApplyPending(false);
             submitting.current = false;
             return;
         }
@@ -706,11 +720,12 @@ export function CloudConnectionEditDialog({
     }, [connection.id, open, reloadKey]);
 
     function close() {
-        if (pending) return;
+        if (locked) return;
         loader.current?.close();
         setSession(initialCloudEditSession());
         setLoadState({ status: 'loading' });
         setPending(false);
+        setCorsApplyPending(false);
         submitting.current = false;
         onClose();
     }
@@ -751,7 +766,7 @@ export function CloudConnectionEditDialog({
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         const details = session.details;
-        if (submitting.current || pending || loadState.status !== 'ready' || !details) return;
+        if (submitting.current || locked || loadState.status !== 'ready' || !details) return;
 
         const name = session.name.trim();
         if (!name) {
@@ -799,10 +814,10 @@ export function CloudConnectionEditDialog({
         <Modal
             isOpen={open}
             onOpenChange={(next) => {
-                if (!next && !pending) close();
+                if (!next && !locked) close();
             }}
         >
-            <Modal.Backdrop isDismissable={!pending} isKeyboardDismissDisabled={pending}>
+            <Modal.Backdrop isDismissable={!locked} isKeyboardDismissDisabled={locked}>
                 <Modal.Container size="md" placement="center" scroll="inside" className="p-3 sm:p-4">
                     <Modal.Dialog
                         data-theme={theme}
@@ -823,7 +838,7 @@ export function CloudConnectionEditDialog({
                                 isIconOnly
                                 variant="ghost"
                                 aria-label={t('cloudEdit.cancel')}
-                                isDisabled={pending}
+                                isDisabled={locked}
                                 onPress={close}
                                 className="pdrive-button pdrive-button--ghost pdrive-button--icon pdrive-button--dense"
                             >
@@ -835,6 +850,19 @@ export function CloudConnectionEditDialog({
                             session={session}
                             loadState={loadState}
                             pending={pending}
+                            corsApplyPending={corsApplyPending}
+                            renderCorsControls={
+                                loadState.status === 'ready'
+                                    ? () => (
+                                          <CloudConnectionCorsPanel
+                                              key={connection.id}
+                                              connectionId={connection.id}
+                                              disabled={pending}
+                                              onApplyPendingChange={handleCorsApplyPending}
+                                          />
+                                      )
+                                    : undefined
+                            }
                             onNameChange={(value) =>
                                 setSession((current) => ({ ...current, name: value, fieldError: null }))
                             }

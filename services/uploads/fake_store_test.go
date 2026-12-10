@@ -2,14 +2,18 @@ package uploads
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
+	"testing"
 	"time"
 )
 
 // fakeStore is an in-memory Store. It holds the fake connection lock for the
 // whole callback, mirroring the production transaction, and records lock and
-// create calls so tests can pin coordination points without a database.
+// create calls so tests can pin coordination points without a database. A
+// callback error restores the row snapshot, mirroring Postgres rolling back
+// every write in the transaction.
 type fakeStore struct {
 	mu sync.Mutex
 
@@ -20,6 +24,13 @@ type fakeStore struct {
 
 	folderOps bool
 	createErr error
+	markErr   error
+
+	// beforeLock runs after the connection lock is acquired and before the
+	// callback starts. Tests use it to advance the clock while a caller waits
+	// for the lock.
+	beforeLock func()
+	rollbacks  int
 
 	lockCalls   int
 	createCalls int
@@ -42,8 +53,50 @@ func (f *fakeStore) WithConnectionLock(ctx context.Context, userID, connectionID
 	if f.connection.ID != connectionID || f.connection.UserID != userID {
 		return ErrConnectionNotFound
 	}
+	if f.beforeLock != nil {
+		f.beforeLock()
+	}
+	snapshot := f.snapshot()
+	if err := fn(ctx, &fakeLocked{store: f}); err != nil {
+		f.restore(snapshot)
 
-	return fn(ctx, &fakeLocked{store: f})
+		return err
+	}
+
+	return nil
+}
+
+// fakeSnapshot is the committed state a failed callback must roll back to.
+type fakeSnapshot struct {
+	rows   map[int64]Reservation
+	nextID int64
+}
+
+// snapshot captures committed rows so a callback error can roll them back like
+// the production transaction.
+func (f *fakeStore) snapshot() fakeSnapshot {
+	rows := make(map[int64]Reservation, len(f.rows))
+	for id, row := range f.rows {
+		rows[id] = cloneReservation(row)
+	}
+
+	return fakeSnapshot{rows: rows, nextID: f.nextID}
+}
+
+// restore replaces the rows and the id sequence after a failed callback.
+func (f *fakeStore) restore(snapshot fakeSnapshot) {
+	f.rows = snapshot.rows
+	f.nextID = snapshot.nextID
+	f.rollbacks++
+}
+
+// rollbackWrites returns how many times the fake restored a snapshot after a
+// failed callback.
+func (f *fakeStore) rollbackWrites() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.rollbacks
 }
 
 func (f *fakeStore) reservation(id int64) (Reservation, bool) {
@@ -64,6 +117,8 @@ func (f *fakeStore) count() int {
 type fakeLocked struct {
 	store *fakeStore
 }
+
+func (f *fakeStore) markError() error { return f.markErr }
 
 func (l *fakeLocked) Connection() Connection { return l.store.connection }
 
@@ -167,9 +222,30 @@ func (l *fakeLocked) FindReservation(_ context.Context, id int64) (Reservation, 
 	return cloneReservation(row), nil
 }
 
-func (l *fakeLocked) MarkMultipartSession(_ context.Context, id int64, sessionID string, at time.Time) (bool, error) {
+func (l *fakeLocked) MarkInitiationAttempted(_ context.Context, id int64, at time.Time) (bool, error) {
+	if err := l.store.markError(); err != nil {
+		return false, err
+	}
 	row, ok := l.store.rows[id]
-	if !ok || row.Status != StatusPending || row.ProviderUploadID != "" {
+	if !ok || row.Status != StatusPending || row.InitiationAttemptedAt != nil || !row.ExpiresAt.After(at) {
+		return false, nil
+	}
+	initiatedAt := at
+	row.InitiationAttemptedAt = &initiatedAt
+	row.UpdatedAt = at
+	l.store.rows[id] = row
+	l.store.markCalls = append(l.store.markCalls, "initiation")
+
+	return true, nil
+}
+
+func (l *fakeLocked) MarkMultipartSession(_ context.Context, id int64, sessionID string, initiatedAt, at time.Time) (bool, error) {
+	if err := l.store.markError(); err != nil {
+		return false, err
+	}
+	row, ok := l.store.rows[id]
+	if !ok || row.Status != StatusPending || row.ProviderUploadID != "" ||
+		row.InitiationAttemptedAt == nil || !row.InitiationAttemptedAt.Equal(initiatedAt) {
 		return false, nil
 	}
 	row.ProviderUploadID = sessionID
@@ -181,14 +257,15 @@ func (l *fakeLocked) MarkMultipartSession(_ context.Context, id int64, sessionID
 }
 
 func (l *fakeLocked) MarkCompletionAttempted(_ context.Context, id int64, at time.Time) (bool, error) {
+	if err := l.store.markError(); err != nil {
+		return false, err
+	}
 	row, ok := l.store.rows[id]
-	if !ok || row.Status != StatusPending || !row.ExpiresAt.After(at) {
+	if !ok || row.Status != StatusPending || row.CompletionAttempted != nil || !row.ExpiresAt.After(at) {
 		return false, nil
 	}
-	if row.CompletionAttempted == nil {
-		attemptedAt := at
-		row.CompletionAttempted = &attemptedAt
-	}
+	attemptedAt := at
+	row.CompletionAttempted = &attemptedAt
 	row.UpdatedAt = at
 	l.store.rows[id] = row
 	l.store.markCalls = append(l.store.markCalls, "attempt")
@@ -197,6 +274,9 @@ func (l *fakeLocked) MarkCompletionAttempted(_ context.Context, id int64, at tim
 }
 
 func (l *fakeLocked) MarkCompleted(_ context.Context, id int64, itemID int64, at time.Time) (bool, error) {
+	if err := l.store.markError(); err != nil {
+		return false, err
+	}
 	row, ok := l.store.rows[id]
 	if !ok || row.Status != StatusPending || row.CompletionAttempted == nil {
 		return false, nil
@@ -213,6 +293,9 @@ func (l *fakeLocked) MarkCompleted(_ context.Context, id int64, itemID int64, at
 }
 
 func (l *fakeLocked) MarkAborted(_ context.Context, id int64, reason string, at time.Time) (bool, error) {
+	if err := l.store.markError(); err != nil {
+		return false, err
+	}
 	row, ok := l.store.rows[id]
 	if !ok || row.Status != StatusPending {
 		return false, nil
@@ -227,6 +310,9 @@ func (l *fakeLocked) MarkAborted(_ context.Context, id int64, reason string, at 
 }
 
 func (l *fakeLocked) MarkExpired(_ context.Context, id int64, at time.Time) (bool, error) {
+	if err := l.store.markError(); err != nil {
+		return false, err
+	}
 	row, ok := l.store.rows[id]
 	if !ok || row.Status != StatusPending {
 		return false, nil
@@ -261,6 +347,10 @@ func cloneReservation(row Reservation) Reservation {
 		parentID := *row.ParentID
 		clone.ParentID = &parentID
 	}
+	if row.InitiationAttemptedAt != nil {
+		initiatedAt := *row.InitiationAttemptedAt
+		clone.InitiationAttemptedAt = &initiatedAt
+	}
 	if row.CompletionAttempted != nil {
 		attemptedAt := *row.CompletionAttempted
 		clone.CompletionAttempted = &attemptedAt
@@ -275,4 +365,51 @@ func cloneReservation(row Reservation) Reservation {
 	}
 
 	return clone
+}
+
+func TestFakeStoreRollsBackWritesOnCallbackError(t *testing.T) {
+	store := newFakeStore()
+	boom := errors.New("transaction aborted")
+	err := store.WithConnectionLock(context.Background(), 7, 12, func(_ context.Context, tx Locked) error {
+		if _, err := tx.CreateReservation(context.Background(), Reservation{
+			UserID: 7, ConnectionID: 12, Provider: "s3", Transport: TransportProxy,
+			Name: "rolled-back.txt", ContentType: "text/plain", Nonce: "nonce", IdempotencyKey: "rolled-back",
+			Status: StatusPending, ExpiresAt: testNow.Add(time.Minute), CreatedAt: testNow, UpdatedAt: testNow,
+		}); err != nil {
+			return err
+		}
+
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("WithConnectionLock() error = %v, want the callback error", err)
+	}
+	if store.count() != 0 {
+		t.Fatalf("rows after rollback = %d, want 0", store.count())
+	}
+	if store.nextID != 0 {
+		t.Errorf("nextID after rollback = %d, want the snapshot value", store.nextID)
+	}
+	if store.rollbackWrites() != 1 {
+		t.Errorf("rollbacks = %d, want 1", store.rollbackWrites())
+	}
+}
+
+func TestFakeStoreKeepsWritesAfterSuccessfulCallback(t *testing.T) {
+	store := newFakeStore()
+	err := store.WithConnectionLock(context.Background(), 7, 12, func(_ context.Context, tx Locked) error {
+		_, err := tx.CreateReservation(context.Background(), Reservation{
+			UserID: 7, ConnectionID: 12, Provider: "s3", Transport: TransportProxy,
+			Name: "kept.txt", ContentType: "text/plain", Nonce: "nonce", IdempotencyKey: "kept",
+			Status: StatusPending, ExpiresAt: testNow.Add(time.Minute), CreatedAt: testNow, UpdatedAt: testNow,
+		})
+
+		return err
+	})
+	if err != nil || store.count() != 1 {
+		t.Fatalf("committed rows = %d, err = %v; want 1, nil", store.count(), err)
+	}
+	if store.rollbackWrites() != 0 {
+		t.Errorf("rollbacks = %d, want 0", store.rollbackWrites())
+	}
 }

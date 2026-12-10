@@ -48,8 +48,10 @@ const (
 	MaxIdempotencyKeySize = 128
 	MaxProviderUploadID   = 2048
 	MaxFailureCodeBytes   = 64
-	MaxParentRefBytes     = 1024
-	MaxDestinationRef     = 1024
+	// MaxParentRefBytes matches the indexed cloud_items.provider_ref width for
+	// opaque providers. S3 keeps its 1024 byte object-key limit.
+	MaxParentRefBytes = 2048
+	MaxDestinationRef = 1024
 
 	// S3 multipart limits. Other multipart providers must reject a plan they
 	// cannot honour before signing any part URL.
@@ -107,30 +109,31 @@ type Parent struct {
 // destination. DestinationRef is the exact S3 object key when the provider uses
 // keys; it is empty for opaque OAuth references.
 type Reservation struct {
-	ID                  int64
-	UserID              int64
-	ConnectionID        int64
-	Provider            string
-	Transport           TransportKind
-	ParentID            *int64
-	ParentRef           string
-	Name                string
-	DestinationRef      string
-	SizeBytes           int64
-	ContentType         string
-	Nonce               string
-	IdempotencyKey      string
-	PartSize            int64
-	PartCount           int
-	ProviderUploadID    string
-	Status              Status
-	CompletionAttempted *time.Time
-	ExpiresAt           time.Time
-	CompletedAt         *time.Time
-	ItemID              *int64
-	FailureCode         string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	ID                    int64
+	UserID                int64
+	ConnectionID          int64
+	Provider              string
+	Transport             TransportKind
+	ParentID              *int64
+	ParentRef             string
+	Name                  string
+	DestinationRef        string
+	SizeBytes             int64
+	ContentType           string
+	Nonce                 string
+	IdempotencyKey        string
+	PartSize              int64
+	PartCount             int
+	ProviderUploadID      string
+	InitiationAttemptedAt *time.Time
+	Status                Status
+	CompletionAttempted   *time.Time
+	ExpiresAt             time.Time
+	CompletedAt           *time.Time
+	ItemID                *int64
+	FailureCode           string
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 // Live reports whether the reservation still authorizes an upload at now.
@@ -244,6 +247,8 @@ var (
 	ErrReservationAborted   = errors.New("upload reservation is aborted")
 	ErrSessionMissing       = errors.New("multipart upload session is missing")
 	ErrSessionConflict      = errors.New("multipart upload session is already attached")
+	ErrInitiationRequired   = errors.New("multipart upload initiation was not claimed")
+	ErrInitiationAttempted  = errors.New("multipart upload initiation was already attempted")
 	ErrCompletionNotAllowed = errors.New("upload completion has not been authorized")
 	ErrCompletionAttempted  = errors.New("upload completion was already attempted")
 	ErrPartMismatch         = errors.New("multipart upload parts do not match the reservation")
@@ -252,6 +257,7 @@ var (
 	ErrParentStale          = errors.New("upload parent folder changed after reservation")
 	ErrUniqueConflict       = errors.New("upload reservation conflicts with an existing reservation")
 	ErrUploadPending        = errors.New("an upload reservation is pending")
+	ErrUploadTooLarge       = errors.New("upload exceeds the connection maximum file size")
 )
 
 // ReserveCommand asks for one durable destination reservation.
@@ -273,6 +279,25 @@ type AttachSessionCommand struct {
 	ConnectionID  int64
 	ReservationID int64
 	SessionID     string
+	// InitiatedAt must equal the marker returned as MultipartSessionClaim.
+	InitiatedAt time.Time
+}
+
+// BeginMultipartSessionCommand claims the one permitted provider multipart
+// initiation for a pending reservation. The provider call happens after this
+// returns, outside the state transaction.
+type BeginMultipartSessionCommand struct {
+	UserID        int64
+	ConnectionID  int64
+	ReservationID int64
+}
+
+// MultipartSessionClaim is the caller's proof of the one permitted provider
+// initiation. Present InitiatedAt verbatim to AttachMultipartSession; the
+// durable marker, not wall-clock age, authorizes the provider upload ID.
+type MultipartSessionClaim struct {
+	Reservation Reservation
+	InitiatedAt time.Time
 }
 
 // BeginCompletionCommand authorizes exactly one provider completion attempt.

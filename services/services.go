@@ -7,11 +7,13 @@ import (
 
 	"app/services/cloudstorage"
 	"app/services/passwordless"
+	"app/services/uploadcors"
 )
 
 type Services struct {
 	Passwordless     *passwordless.Service
 	CloudCredentials *cloudstorage.CredentialCipher
+	UploadCORS       *uploadcors.Service
 }
 
 func Register(app *laravel.Registrar) error {
@@ -35,7 +37,11 @@ func Register(app *laravel.Registrar) error {
 			return err
 		}
 	}
-	app.Services(&Services{Passwordless: factors, CloudCredentials: cloudCredentials})
+	app.Services(&Services{
+		Passwordless:     factors,
+		CloudCredentials: cloudCredentials,
+		UploadCORS:       uploadcors.New(uploadcors.NewPostgresStore(cloudCredentials), app.Config().App.URL, []byte(app.Config().App.Key)),
+	})
 	return nil
 }
 

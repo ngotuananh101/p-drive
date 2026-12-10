@@ -17,6 +17,8 @@ func cloudRoutes(route *routing.Router) {
 	clouds.Delete("/clouds/{connection}", cloudfiles.Destroy).Name("clouds.destroy")
 	clouds.Post("/clouds/s3", cloudfiles.ConnectS3).Name("clouds.s3.connect")
 	clouds.Post("/clouds/{connection}/browse", cloudfiles.BrowseS3).Name("clouds.s3.browse")
+	clouds.Post("/clouds/{connection}/cors/preview", cloudfiles.PreviewCORS).Name("clouds.cors.preview")
+	clouds.Post("/clouds/{connection}/cors/apply", cloudfiles.ApplyCORS).Name("clouds.cors.apply")
 	clouds.Get("/clouds/{connection}/items", cloudfiles.IndexItems).Name("clouds.items.index")
 	clouds.Get("/clouds/{connection}/items/{item}/download", cloudfiles.Download).Name("clouds.items.download")
 	clouds.Get("/clouds/{connection}/items/{item}/preview", cloudfiles.Preview).Name("clouds.items.preview")

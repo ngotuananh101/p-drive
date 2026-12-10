@@ -3,20 +3,24 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"app/services"
 	"app/services/cloudstorage"
+	"app/services/uploads"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 )
 
 var errOperationChanged = errors.New("folder operation changed")
 
-// A queued operation pins the destination it was planned against. The download
-// preference is not part of the destination, so it is the only setting excluded
-// from the snapshot comparison; every other setting, including ones added later,
-// must still match. The row is locked before the guard and credential checks, and
-// credentials are resolved from the current row rather than the queued snapshot.
+// A queued operation pins the destination it was planned against. The transfer
+// preferences (direct_download and max_upload_bytes) are not part of the
+// destination, so they are the only settings excluded from the snapshot
+// comparison; every other setting, including ones added later, must still match.
+// The row is locked before the destination, reservation, and credential checks,
+// and credentials are resolved from the current row rather than the snapshot.
 const folderOperationAccountQuery = `select c.settings::text as settings,k.encrypted_payload,k.expires_at
    from cloud_connections c join cloud_credentials k on c.id=k.connection_id
    where c.id=? and c.provider='s3' and c.status='active'
@@ -56,6 +60,11 @@ func RunS3FolderOperation(ctx context.Context) (bool, error) {
 			ExpiresAt        *time.Time
 		}](tx, folderOperationAccountQuery, folderOperationAccountArgs(op.ConnectionID, op.ConnectionSettings)...)
 		if err != nil {
+			return 0, err
+		}
+		// The enqueue-time guard and this worker guard share the parent-row lock,
+		// so an operation queued before reservations shipped cannot race one.
+		if err := guardFolderOperationUpload(tx, op.ConnectionID); err != nil {
 			return 0, err
 		}
 		if account.ExpiresAt != nil && !account.ExpiresAt.After(time.Now()) {
@@ -183,6 +192,8 @@ func folderError(err error) string {
 		return "copy_size"
 	case errors.Is(err, cloudstorage.ErrS3TreeLimit):
 		return "tree_limit"
+	case errors.Is(err, uploads.ErrUploadPending):
+		return "busy"
 	case errors.Is(err, cloudstorage.ErrConflict), errors.Is(err, errOperationChanged):
 		return "conflict"
 	case errors.Is(err, cloudstorage.ErrInvalidRef), errors.Is(err, cloudstorage.ErrInvalidTarget):
@@ -190,4 +201,24 @@ func folderError(err error) string {
 	default:
 		return "failure"
 	}
+}
+
+// guardFolderOperationUpload stops a queued folder transfer from racing an
+// active upload reservation. It runs under the connections parent-row lock and
+// before the first provider call, so a blocked operation stops with zero side
+// effects and is reported as busy rather than partial.
+func guardFolderOperationUpload(ctx context.Context, connectionID int64) error {
+	return guardFolderOperationUploadWith(ctx, connectionID, uploads.PendingReservationExists, date.Now)
+}
+
+func guardFolderOperationUploadWith(ctx context.Context, connectionID int64, lookup func(context.Context, int64, time.Time) (bool, error), now func(context.Context) time.Time) error {
+	pending, err := lookup(ctx, connectionID, now(ctx).UTC())
+	if err != nil {
+		return fmt.Errorf("check pending upload reservation: %w", err)
+	}
+	if pending {
+		return uploads.ErrUploadPending
+	}
+
+	return nil
 }
