@@ -18,9 +18,10 @@
  *
  * Safety rules: no automatic retry of writes, no fallback transport, at most one
  * body/PUT per attempt, explicit cancel only, a stable idempotency key per
- * attempt, and an honest ambiguous outcome that can only be resolved through an
- * explicit readback reconcile. State is in memory only; signed URLs and XSRF
- * tokens are never stored in state or outcomes.
+ * attempt, and an honest ambiguous outcome. Only an ambiguous completion request
+ * (proxy content or finalize) offers an explicit readback reconcile; a part
+ * failure or definitive error never does. State is in memory only; signed URLs
+ * and XSRF tokens are never stored in state or outcomes.
  */
 
 export type UploadTransport = 'multipart' | 'proxy';
@@ -202,10 +203,15 @@ type NormalizedInput = {
     sizeBytes: number;
 };
 
+type UploadFailureOutcome = Extract<UploadOutcome, { kind: 'failed' | 'ambiguous' }>;
+
 type Attempt = {
     input: NormalizedInput;
     key: string;
     reservation: UploadReservation | null;
+    completionAttempted: boolean;
+    cancelState: 'none' | 'ambiguous' | 'failed' | 'cancelled';
+    lastCancelFailure: UploadFailureOutcome | null;
 };
 
 type ProtocolOptions = {
@@ -555,13 +561,13 @@ export class UploadController {
     };
 
     /**
-     * Starts one attempt. A new attempt is refused while an earlier reservation
-     * is unresolved; cancel or finish it first. There is never an automatic
-     * retry or transport fallback.
+     * Starts one attempt. Any unresolved attempt owns its idempotency key,
+     * including an ambiguous reserve that has no upload ID yet. A new start is
+     * refused without a request or key replacement; only retryReserve (same key)
+     * or cancel can resolve that attempt. There is no automatic retry/fallback.
      */
     start = async (value: StartUploadInput): Promise<UploadOutcome> => {
-        if (this.busyEpoch !== null) return this.failure(new UploadProtocolError('invalid_state', 'reserve'));
-        if (this.attempt?.reservation && this.state.phase !== 'cancelled' && this.state.phase !== 'completed') {
+        if (this.busyEpoch !== null || this.unresolvedAttempt()) {
             return this.failure(new UploadProtocolError('invalid_state', 'reserve'));
         }
 
@@ -581,7 +587,14 @@ export class UploadController {
             return failure;
         }
 
-        const attempt: Attempt = { input, key, reservation: null };
+        const attempt: Attempt = {
+            input,
+            key,
+            reservation: null,
+            completionAttempted: false,
+            cancelState: 'none',
+            lastCancelFailure: null,
+        };
         this.attempt = attempt;
         const epoch = ++this.generation;
         this.busyEpoch = epoch;
@@ -622,9 +635,10 @@ export class UploadController {
     };
 
     /**
-     * Explicit readback reconcile after an ambiguous write. It only calls
-     * finalize with `{}`; it never repeats a part PUT or body write. The caller
-     * decides when (and whether) to call this.
+     * Explicit readback reconcile after an ambiguous *completion request*
+     * (proxy content or finalize). Part failures and definitive errors are not
+     * eligible, and `completionAttempted` is enforced again here. It only calls
+     * finalize with `{}`; it never repeats a part PUT or body write.
      */
     reconcile = async (): Promise<UploadOutcome> => {
         if (this.busyEpoch !== null) return this.failure(new UploadProtocolError('invalid_state', 'finalize'));
@@ -632,11 +646,11 @@ export class UploadController {
         const last = this.state.outcome;
         if (
             !attempt?.reservation ||
+            !attempt.completionAttempted ||
             !last ||
             !('canReconcile' in last) ||
             !last.canReconcile ||
-            this.state.phase === 'cancelled' ||
-            this.state.phase === 'completed'
+            this.state.phase !== 'ambiguous'
         ) {
             return this.failure(new UploadProtocolError('invalid_state', 'finalize'));
         }
@@ -664,9 +678,10 @@ export class UploadController {
 
     /**
      * Explicit user cancellation. Nothing in this controller calls DELETE on its
-     * own; a lost response never triggers a retry, a fallback, or a cancellation.
-     * Any in-flight upload result is invalidated immediately so a late provider
-     * response cannot write state or issue another request.
+     * own. A lost DELETE is ambiguous; calling cancel again is the only retry and
+     * it targets the same reservation. A definitive cancel failure is retained
+     * and never retried. Any in-flight upload result is invalidated immediately so
+     * a late provider response cannot write state or issue another request.
      */
     cancel = (): Promise<UploadOutcome> => {
         if (this.cancelTask) return this.cancelTask;
@@ -677,6 +692,9 @@ export class UploadController {
         if (this.state.phase === 'cancelled') return Promise.resolve({ kind: 'cancelled' });
         if (this.state.phase === 'completed') {
             return Promise.resolve(this.failure(new UploadProtocolError('completed', 'cancel')));
+        }
+        if (attempt.cancelState === 'failed' && attempt.lastCancelFailure) {
+            return Promise.resolve(attempt.lastCancelFailure);
         }
 
         const epoch = ++this.generation;
@@ -694,24 +712,33 @@ export class UploadController {
     private async runCancel(attempt: Attempt, epoch: number): Promise<UploadOutcome> {
         try {
             const reservation = attempt.reservation as UploadReservation;
-            const response = await this.apiRequest(this.path(reservation, ''), { method: 'DELETE' }, 'cancel', false);
+            const response = await this.apiRequest(this.path(reservation, ''), { method: 'DELETE' }, 'cancel', true);
             if (response.status !== 200) throw await this.statusFailure(response, 'cancel');
             const body = await this.readJson(response);
             if (!parseCancel(body, reservation)) {
                 throw new UploadProtocolError('invalid_response', 'cancel', response.status, {
                     ambiguous: true,
-                    canReconcile: true,
                 });
             }
             if (this.generation !== epoch) return this.currentOutcome(epoch);
+            attempt.cancelState = 'cancelled';
+            attempt.lastCancelFailure = null;
             const outcome: UploadOutcome = { kind: 'cancelled' };
             this.setState({ phase: 'cancelled', reservation, outcome });
 
             return outcome;
         } catch (error) {
-            if (this.generation === epoch) this.settleFailure(attempt, error);
+            if (this.generation !== epoch) return this.currentOutcome(epoch);
+            const failure = this.failure(error);
+            attempt.cancelState = failure.kind === 'ambiguous' ? 'ambiguous' : 'failed';
+            attempt.lastCancelFailure = failure;
+            this.setState({
+                phase: failure.kind === 'ambiguous' ? 'ambiguous' : 'failed',
+                reservation: attempt.reservation,
+                outcome: failure,
+            });
 
-            return this.currentOutcome(epoch);
+            return failure;
         }
     }
 
@@ -818,7 +845,6 @@ export class UploadController {
         if (!signed) {
             throw new UploadProtocolError('invalid_response', 'part', response.status, {
                 ambiguous: true,
-                canReconcile: true,
             });
         }
 
@@ -841,10 +867,7 @@ export class UploadController {
                 redirect: 'error',
             });
         } catch {
-            throw new UploadProtocolError('request', 'part', null, {
-                ambiguous: true,
-                canReconcile: true,
-            });
+            throw new UploadProtocolError('request', 'part', null, { ambiguous: true });
         }
         if (this.generation !== epoch) throw new UploadProtocolError('invalid_state', 'part');
         if (response.ok) return;
@@ -852,12 +875,12 @@ export class UploadController {
         const ambiguous = response.status >= 500 || response.status === 408;
         throw new UploadProtocolError(ambiguous ? 'ambiguous' : 'part_rejected', 'part', response.status, {
             ambiguous,
-            canReconcile: true,
         });
     }
 
     private async runProxy(attempt: Attempt, reservation: UploadReservation, epoch: number) {
         if (this.clock() >= reservation.expiresAtMs) throw new UploadProtocolError('expired', 'content');
+        attempt.completionAttempted = true;
         const response = await this.apiRequest(
             this.path(reservation, '/content'),
             {
@@ -889,6 +912,7 @@ export class UploadController {
         }
 
         this.setState({ phase: 'finalizing', reservation, outcome: this.state.outcome });
+        attempt.completionAttempted = true;
         const response = await this.apiRequest(
             this.path(reservation, '/finalize'),
             { method: 'POST', body: '{}' },
@@ -937,7 +961,7 @@ export class UploadController {
             throw new UploadProtocolError('request', phase, null, {
                 ambiguous: ambiguousNetwork,
                 canRetryReserve: phase === 'reserve' && ambiguousNetwork,
-                canReconcile: ambiguousNetwork && phase !== 'reserve' && phase !== 'cancel',
+                canReconcile: ambiguousNetwork && (phase === 'content' || phase === 'finalize'),
             });
         }
     }
@@ -971,23 +995,27 @@ export class UploadController {
             else code = 'request';
         }
 
+        const definitiveCompletion = code === 'conditional_unsupported' || code === 'completion_rejected';
         const ambiguous =
-            code === 'ambiguous' ||
-            code === 'completion_pending' ||
-            (response.status >= 500 && response.status !== 503);
-        const terminal =
-            code === 'expired' ||
-            code === 'too_large' ||
-            code === 'direct_upload_disabled' ||
-            code === 'parent_stale' ||
-            code === 'aborted' ||
-            code === 'completed';
+            !definitiveCompletion &&
+            (code === 'ambiguous' ||
+                code === 'completion_pending' ||
+                (response.status >= 500 && response.status !== 503));
 
         return new UploadProtocolError(code, phase, response.status, {
             ambiguous,
             canRetryReserve: phase === 'reserve' && ambiguous,
-            canReconcile: phase !== 'reserve' && phase !== 'cancel' && !terminal,
+            canReconcile: ambiguous && (phase === 'content' || phase === 'finalize'),
         });
+    }
+
+    private unresolvedAttempt(): boolean {
+        if (!this.attempt) return false;
+        if (this.state.phase === 'ambiguous') return true;
+
+        return (
+            this.attempt.reservation !== null && this.state.phase !== 'cancelled' && this.state.phase !== 'completed'
+        );
     }
 
     private settleFailure(attempt: Attempt, error: unknown) {

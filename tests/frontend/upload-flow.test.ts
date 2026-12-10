@@ -219,6 +219,13 @@ test('runs reserve, sequential signed part PUTs, and an empty-body finalize', as
     // browser never reports ETags and finalize always carries an empty object.
     expect(jsonBody(calls[5])).toEqual({});
     expect(JSON.stringify(jsonBody(calls[5]))).not.toContain('etag');
+    for (const call of [calls[0], calls[1], calls[3], calls[5]]) {
+        expect(call.init.credentials).toBe('same-origin');
+        expect(call.init.redirect).toBe('error');
+        expect(headersOf(call).get('Accept')).toBe('application/json');
+        expect(headersOf(call).get('Content-Type')).toBe('application/json');
+        expect(headersOf(call).get('X-XSRF-TOKEN')).toBe(XSRF);
+    }
 });
 
 test('sends only the server-signed allowlisted headers on the external PUT', async () => {
@@ -397,6 +404,13 @@ test('retries only reserve with the same idempotency key after an ambiguous rese
     expect(ambiguous.kind).toBe('ambiguous');
     expect(ambiguous.canRetryReserve).toBe(true);
     expect(calls).toHaveLength(1);
+
+    // The unresolved reserve owns this attempt and key. A new start must not
+    // replace either, even though there is no upload ID to cancel yet.
+    const blocked = await controller.start({ file });
+    expect(failure(blocked).error.code).toBe('invalid_state');
+    expect(calls).toHaveLength(1);
+    expect(keyCalls).toEqual(['attempt-1']);
 
     const second = await controller.retryReserve();
 
@@ -591,6 +605,7 @@ test('uploads the exact file once for proxy and reads back only on explicit reco
     expect(calls[1].init.body).toBe(file);
     expect(calls[1].init.credentials).toBe('same-origin');
     expect(calls[1].init.redirect).toBe('error');
+    expect(headersOf(calls[1]).get('Accept')).toBe('application/json');
     expect(headersOf(calls[1]).get('Content-Type')).toBe('application/octet-stream');
     expect(headersOf(calls[1]).get('X-XSRF-TOKEN')).toBe(XSRF);
     // The browser generates the exact Content-Length from the File body. Setting
@@ -610,7 +625,7 @@ test('uploads the exact file once for proxy and reads back only on explicit reco
     expect(calls.filter((call) => call.url.endsWith('/content'))).toHaveLength(1);
 });
 
-test('does not retry a lost part PUT and offers an explicit readback', async () => {
+test('does not reconcile a lost part PUT because completion was never sent', async () => {
     const { file } = trackedFile('abcdefghijkl');
     let putAttempts = 0;
     const { calls, controller } = testController((call) => {
@@ -628,7 +643,7 @@ test('does not retry a lost part PUT and offers an explicit readback', async () 
 
     const ambiguous = failure(outcome);
     expect(ambiguous.kind).toBe('ambiguous');
-    expect(ambiguous.canReconcile).toBe(true);
+    expect(ambiguous.canReconcile).toBe(false);
     expect(putAttempts).toBe(1);
     expect(calls.map((call) => call.url)).toEqual([
         RESERVE_PATH,
@@ -637,11 +652,9 @@ test('does not retry a lost part PUT and offers an explicit readback', async () 
     ]);
 
     const reconciled = await controller.reconcile();
-    expect(reconciled.kind).toBe('completed');
+    expect(failure(reconciled).error.code).toBe('invalid_state');
     expect(putAttempts).toBe(1);
-    expect(calls.filter((call) => call.url.startsWith('https://provider.example/'))).toHaveLength(1);
-    expect(calls[calls.length - 1].url).toBe(`${RESERVE_PATH}/7/finalize`);
-    expect(jsonBody(calls[calls.length - 1])).toEqual({});
+    expect(calls.some((call) => call.url.endsWith('/finalize'))).toBe(false);
 });
 
 test('does not retry a lost proxy content write', async () => {
@@ -817,11 +830,19 @@ test('does not cancel automatically after a failed write', async () => {
     const outcome = await controller.start({ file });
 
     expect(failure(outcome).error.code).toBe('too_large');
+    expect(failure(outcome).canReconcile).toBe(false);
     expect(calls.filter((call) => call.init.method === 'DELETE')).toHaveLength(0);
 
     const cancelled = await controller.cancel();
     expect(cancelled.kind).toBe('cancelled');
-    expect(calls.filter((call) => call.init.method === 'DELETE')).toHaveLength(1);
+    const deleteCalls = calls.filter((call) => call.init.method === 'DELETE');
+    expect(deleteCalls).toHaveLength(1);
+    expect(headersOf(deleteCalls[0]).get('Accept')).toBe('application/json');
+    expect(headersOf(deleteCalls[0]).has('Content-Type')).toBe(false);
+    expect(headersOf(deleteCalls[0]).get('X-XSRF-TOKEN')).toBe(XSRF);
+    expect(deleteCalls[0].init.credentials).toBe('same-origin');
+    expect(deleteCalls[0].init.redirect).toBe('error');
+    expect(deleteCalls[0].init.body).toBeUndefined();
 });
 
 test('rejects cancel before a reservation exists without a request', async () => {
@@ -997,6 +1018,7 @@ test('rejects a cancel response that does not prove the reservation was aborted'
 
     expect(failure(outcome).kind).toBe('ambiguous');
     expect(failure(outcome).error.code).toBe('invalid_response');
+    expect(failure(outcome).canReconcile).toBe(false);
     expect(controller.getState().phase).toBe('ambiguous');
     expect(calls.filter((call) => call.init.method === 'DELETE')).toHaveLength(1);
 });
@@ -1026,4 +1048,223 @@ test('does not offer a reserve retry after a content failure', async () => {
 
     expect(failure(retry).error.code).toBe('invalid_state');
     expect(calls.filter((call) => call.url === RESERVE_PATH)).toHaveLength(1);
+});
+
+test('reconciles once after an ambiguous finalize completion request', async () => {
+    const { file } = trackedFile('abcdefghijkl');
+    let finalizeAttempts = 0;
+    const { calls, controller } = testController((call) => {
+        if (call.url === RESERVE_PATH) return jsonResponse({ upload: reservation() }, 201);
+        if (call.url.endsWith('/parts')) return jsonResponse(signedPart(jsonBody(call).part_number));
+        if (call.url.startsWith('https://provider.example/')) return new Response(null, { status: 200 });
+        if (call.url.endsWith('/finalize')) {
+            finalizeAttempts += 1;
+            return finalizeAttempts === 1 ? jsonResponse({ code: 'ambiguous' }, 502) : jsonResponse(completion());
+        }
+        throw new Error(`unexpected request ${call.url}`);
+    });
+
+    const outcome = await controller.start({ file, parentId: 9 });
+
+    const ambiguous = failure(outcome);
+    expect(ambiguous.kind).toBe('ambiguous');
+    expect(ambiguous.canReconcile).toBe(true);
+    expect(finalizeAttempts).toBe(1);
+
+    const reconciled = await controller.reconcile();
+
+    expect(reconciled.kind).toBe('completed');
+    expect(finalizeAttempts).toBe(2);
+    expect(calls.filter((call) => call.url.endsWith('/finalize'))).toHaveLength(2);
+    expect(calls.filter((call) => call.url.startsWith('https://provider.example/'))).toHaveLength(2);
+    expect(jsonBody(calls[calls.length - 1])).toEqual({});
+});
+
+test('does not reconcile definitive completion errors', async () => {
+    const { file } = trackedFile('abcdefghijkl');
+    const cases: Array<[number, string]> = [
+        [409, 'part_mismatch'],
+        [409, 'metadata_mismatch'],
+        [409, 'object_not_found'],
+        [502, 'completion_rejected'],
+        [502, 'conditional_unsupported'],
+        [413, 'too_large'],
+    ];
+
+    for (const [status, code] of cases) {
+        const { calls, controller } = testController((call) => {
+            if (call.url === RESERVE_PATH) return jsonResponse({ upload: reservation() }, 201);
+            if (call.url.endsWith('/parts')) return jsonResponse(signedPart(jsonBody(call).part_number));
+            if (call.url.startsWith('https://provider.example/')) return new Response(null, { status: 200 });
+            if (call.url.endsWith('/finalize')) return jsonResponse({ code }, status);
+            throw new Error(`unexpected request ${call.url}`);
+        });
+
+        const outcome = await controller.start({ file, parentId: 9 });
+        const definitive = failure(outcome);
+
+        expect(definitive.kind).toBe('failed');
+        expect(definitive.error.code).toBe(code);
+        expect(definitive.canReconcile).toBe(false);
+        expect(controller.getState().phase).toBe('failed');
+
+        const reconciled = await controller.reconcile();
+        expect(failure(reconciled).error.code).toBe('invalid_state');
+        expect(calls.filter((call) => call.url.endsWith('/finalize'))).toHaveLength(1);
+    }
+});
+
+test('classifies a lost DELETE as ambiguous and retries only the same reservation explicitly', async () => {
+    const file = new File(['abc'], 'report.pdf', { type: 'application/pdf' });
+    let deleteAttempts = 0;
+    const keyCalls: string[] = [];
+    const { calls, controller } = testController(
+        (call) => {
+            if (call.url === RESERVE_PATH) {
+                return jsonResponse(
+                    {
+                        upload: proxyReservation({
+                            name: 'report.pdf',
+                            parent_id: null,
+                            size_bytes: 3,
+                            content_type: 'application/pdf',
+                        }),
+                    },
+                    201,
+                );
+            }
+            if (call.url.endsWith('/content')) return jsonResponse({ code: 'ambiguous' }, 502);
+            if (call.init.method === 'DELETE') {
+                deleteAttempts += 1;
+                if (deleteAttempts === 1) throw new TypeError('network lost');
+                return jsonResponse({
+                    status: 'aborted',
+                    upload: proxyReservation({
+                        status: 'aborted',
+                        name: 'report.pdf',
+                        parent_id: null,
+                        size_bytes: 3,
+                        content_type: 'application/pdf',
+                    }),
+                });
+            }
+            throw new Error(`unexpected request ${call.url}`);
+        },
+        {
+            idempotencyKey: () => {
+                const key = `key-${keyCalls.length + 1}`;
+                keyCalls.push(key);
+                return key;
+            },
+        },
+    );
+
+    await controller.start({ file });
+
+    const lost = await controller.cancel();
+
+    const ambiguous = failure(lost);
+    expect(ambiguous.kind).toBe('ambiguous');
+    expect(ambiguous.error.code).toBe('request');
+    expect(ambiguous.canReconcile).toBe(false);
+    expect(controller.getState().phase).toBe('ambiguous');
+    expect(deleteAttempts).toBe(1);
+    expect(calls).toHaveLength(3);
+
+    // The ambiguous cancel still owns the reservation; start cannot replace the
+    // attempt/key and no request may be sent.
+    const blocked = await controller.start({ file });
+    expect(failure(blocked).error.code).toBe('invalid_state');
+    expect(calls).toHaveLength(3);
+    expect(keyCalls).toEqual(['key-1']);
+
+    const retried = await controller.cancel();
+
+    expect(retried.kind).toBe('cancelled');
+    expect(deleteAttempts).toBe(2);
+    expect(calls).toHaveLength(4);
+    expect(calls.filter((call) => call.init.method === 'DELETE').map((call) => call.url)).toEqual([
+        `${RESERVE_PATH}/7`,
+        `${RESERVE_PATH}/7`,
+    ]);
+    expect(keyCalls).toEqual(['key-1']);
+});
+
+test('does not retry a definitive cancel failure', async () => {
+    const file = new File(['abc'], 'report.pdf', { type: 'application/pdf' });
+    let deleteAttempts = 0;
+    const { calls, controller } = testController((call) => {
+        if (call.url === RESERVE_PATH) {
+            return jsonResponse(
+                {
+                    upload: proxyReservation({
+                        name: 'report.pdf',
+                        parent_id: null,
+                        size_bytes: 3,
+                        content_type: 'application/pdf',
+                    }),
+                },
+                201,
+            );
+        }
+        if (call.url.endsWith('/content')) return jsonResponse({ code: 'ambiguous' }, 502);
+        if (call.init.method === 'DELETE') {
+            deleteAttempts += 1;
+            return jsonResponse({ code: 'completed' }, 409);
+        }
+        throw new Error(`unexpected request ${call.url}`);
+    });
+
+    await controller.start({ file });
+    const first = await controller.cancel();
+    expect(failure(first).error.code).toBe('completed');
+    expect(deleteAttempts).toBe(1);
+
+    const second = await controller.cancel();
+    expect(failure(second).error.code).toBe('completed');
+    expect(deleteAttempts).toBe(1);
+    expect(calls.filter((call) => call.init.method === 'DELETE')).toHaveLength(1);
+});
+
+test('notifies subscribers through the attempt and stops after unsubscribe', async () => {
+    const file = new File(['abc'], 'report.pdf', { type: 'application/pdf' });
+    const phases: string[] = [];
+    const { controller } = testController((call) => {
+        if (call.url === RESERVE_PATH) {
+            return jsonResponse(
+                {
+                    upload: proxyReservation({
+                        name: 'report.pdf',
+                        parent_id: null,
+                        size_bytes: 3,
+                        content_type: 'application/pdf',
+                    }),
+                },
+                201,
+            );
+        }
+        if (call.url.endsWith('/content')) {
+            return jsonResponse(
+                proxyCompletion(
+                    { name: 'report.pdf', parent_id: null, size_bytes: 3 },
+                    { name: 'report.pdf', parent_id: null, size_bytes: 3, content_type: 'application/pdf' },
+                ),
+            );
+        }
+        throw new Error(`unexpected request ${call.url}`);
+    });
+    const unsubscribe = controller.subscribe(() => phases.push(controller.getState().phase));
+
+    const outcome = await controller.start({ file });
+
+    expect(outcome.kind).toBe('completed');
+    expect(phases).toEqual(['reserving', 'uploading', 'completed']);
+    expect(controller.getState().phase).toBe('completed');
+
+    unsubscribe();
+    const invalid = new File(['x'], 'report.pdf', { type: 'application/pdf' });
+    Object.defineProperty(invalid, 'size', { value: 1.5 });
+    await controller.start({ file: invalid });
+
+    expect(phases).toEqual(['reserving', 'uploading', 'completed']);
 });
