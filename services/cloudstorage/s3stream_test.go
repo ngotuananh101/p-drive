@@ -2,6 +2,7 @@ package cloudstorage
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -425,5 +426,54 @@ func assertNoSignedURLLeak(t *testing.T, err error) {
 		if strings.Contains(err.Error(), fragment) {
 			t.Fatalf("provider URL detail %q leaked into error: %v", fragment, err)
 		}
+	}
+}
+
+func TestUploadMultipartPartKeepsInterruptedRequestAmbiguous(t *testing.T) {
+	for name, cause := range map[string]error{
+		"transport canceled": context.Canceled,
+		"transport deadline": context.DeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newS3MultipartTestClient(t, func(*http.Request) (*http.Response, error) {
+				return nil, cause
+			})
+			_, err := client.UploadMultipartPart(t.Context(), s3StreamTestKey, s3StreamTestUploadID, 1, 16, newS3StreamBodyReader(16), s3StreamTestNow)
+			if !errors.Is(err, ErrMultipartAmbiguous) || !errors.Is(err, cause) {
+				t.Fatalf("interrupted part error = %v, want ambiguous and %v", err, cause)
+			}
+			assertNoSignedURLLeak(t, err)
+		})
+	}
+
+	t.Run("request context already canceled", func(t *testing.T) {
+		client := newS3MultipartTestClient(t, func(req *http.Request) (*http.Response, error) {
+			return nil, req.Context().Err()
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := client.UploadMultipartPart(ctx, s3StreamTestKey, s3StreamTestUploadID, 1, 16, newS3StreamBodyReader(16), s3StreamTestNow)
+		if !errors.Is(err, ErrMultipartAmbiguous) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("pre-canceled part error = %v, want ambiguous and context.Canceled", err)
+		}
+		assertNoSignedURLLeak(t, err)
+	})
+}
+
+func TestPutEmptyUploadKeepsInterruptedRequestAmbiguous(t *testing.T) {
+	for name, cause := range map[string]error{
+		"transport canceled": context.Canceled,
+		"transport deadline": context.DeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newS3MultipartTestClient(t, func(*http.Request) (*http.Response, error) {
+				return nil, cause
+			})
+			err := client.PutEmptyUpload(t.Context(), s3StreamTestKey, "text/plain", s3StreamTestMetadata())
+			if !errors.Is(err, ErrMultipartAmbiguous) || !errors.Is(err, cause) {
+				t.Fatalf("interrupted empty write error = %v, want ambiguous and %v", err, cause)
+			}
+			assertNoSignedURLLeak(t, err)
+		})
 	}
 }

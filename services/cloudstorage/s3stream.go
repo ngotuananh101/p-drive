@@ -59,17 +59,10 @@ func (c *S3Client) UploadMultipartPart(ctx context.Context, key, uploadID string
 
 	response, err := c.client.Do(request)
 	if err != nil {
-		// Never surface the transport error: it embeds the presigned URL.
-		switch {
-		case errors.Is(err, context.Canceled):
-			return S3MultipartPart{}, context.Canceled
-		case errors.Is(err, context.DeadlineExceeded):
-			return S3MultipartPart{}, context.DeadlineExceeded
-		case ctx.Err() != nil:
-			return S3MultipartPart{}, ctx.Err()
-		default:
-			return S3MultipartPart{}, fmt.Errorf("%w: part upload request failed", ErrMultipartAmbiguous)
-		}
+		// The request is side-effecting: cancellation or a timeout may leave the
+		// provider with a partially written part. Keep that ambiguity and its
+		// cause instead of reporting a definitive cancellation.
+		return S3MultipartPart{}, s3StreamInterruptedRequest(ctx, err, "part upload")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -100,13 +93,34 @@ func (c *S3Client) PutEmptyUpload(ctx context.Context, key, contentType string, 
 	headers.Set("If-None-Match", "*")
 	response, err := c.request(ctx, http.MethodPut, key, nil, headers, nil)
 	if err != nil {
-		return fmt.Errorf("%w: empty upload request failed", ErrMultipartAmbiguous)
+		return s3StreamInterruptedRequest(ctx, err, "empty upload")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return s3StreamHTTPError("empty upload", response)
 	}
 	return nil
+}
+
+// s3StreamInterruptedRequest classifies an interrupted side-effecting request.
+// The request may already have reached the provider, so the outcome stays
+// ambiguous while the context cause is preserved. The transport error is never
+// surfaced because it embeds the presigned URL.
+func s3StreamInterruptedRequest(ctx context.Context, err error, operation string) error {
+	ambiguous := fmt.Errorf("%w: %s request failed", ErrMultipartAmbiguous, operation)
+	cause := ctx.Err()
+	if cause == nil {
+		switch {
+		case errors.Is(err, context.Canceled):
+			cause = context.Canceled
+		case errors.Is(err, context.DeadlineExceeded):
+			cause = context.DeadlineExceeded
+		}
+	}
+	if cause != nil {
+		return errors.Join(ambiguous, cause)
+	}
+	return ambiguous
 }
 
 // s3StreamHTTPError classifies a failed stream request. A 409 or 412 is a

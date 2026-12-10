@@ -955,3 +955,283 @@ func TestS3StreamTransportStatErrors(t *testing.T) {
 		}
 	})
 }
+
+// streamSignalingBody reports the first read so a fake provider can answer
+// before the transport has finished consuming the part, like an early HTTP
+// response.
+type streamSignalingBody struct {
+	inner    io.Reader
+	started  chan struct{}
+	signaled bool
+}
+
+func (b *streamSignalingBody) Read(buffer []byte) (int, error) {
+	if !b.signaled {
+		b.signaled = true
+		close(b.started)
+	}
+	return b.inner.Read(buffer)
+}
+
+// streamSpuriousZeroBody occasionally returns (0, nil), which the io.Reader
+// contract allows but does not mean EOF.
+type streamSpuriousZeroBody struct {
+	inner *streamBody
+	zero  bool
+}
+
+func (b *streamSpuriousZeroBody) Read(buffer []byte) (int, error) {
+	if !b.zero {
+		b.zero = true
+		return 0, nil
+	}
+	b.zero = false
+	return b.inner.Read(buffer)
+}
+
+func TestS3StreamTransportKeepsInterruptedSideEffectsAmbiguous(t *testing.T) {
+	t.Run("begin", func(t *testing.T) {
+		fixture := newStreamFixture(t, streamTestSize)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.beginFn = func(context.Context, string, string, map[string]string) (string, error) {
+			fixture.events = append(fixture.events, "begin")
+			cancel()
+			return "", context.Canceled
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(streamTestSize))
+		if !errors.Is(err, ErrAmbiguousOutcome) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("Write() error = %v, want ambiguous and context.Canceled", err)
+		}
+		if fixture.client.uploadPartCalls != 0 || fixture.client.listCalls != 0 || fixture.client.completeCalls != 0 || fixture.client.headCalls != 0 {
+			t.Fatal("provider work continued after an interrupted initiation")
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("part", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.uploadPartFn = func(ctx context.Context, key, uploadID string, number int, contentLength int64, body io.Reader, now time.Time) (cloudstorage.S3MultipartPart, error) {
+			fixture.events = append(fixture.events, "part")
+			if _, err := fixture.consumePart(body); err != nil {
+				return cloudstorage.S3MultipartPart{}, err
+			}
+			cancel()
+			return cloudstorage.S3MultipartPart{}, context.Canceled
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(64))
+		if !errors.Is(err, ErrAmbiguousOutcome) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("Write() error = %v, want ambiguous and context.Canceled", err)
+		}
+		if fixture.client.listCalls != 0 || fixture.client.completeCalls != 0 || fixture.client.headCalls != 0 {
+			t.Fatal("completion ran after an interrupted part")
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("completion", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.completeFn = func(context.Context, string, string, []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
+			fixture.events = append(fixture.events, "complete")
+			cancel()
+			return cloudstorage.S3MultipartResult{}, fmt.Errorf("%w: completion request failed", cloudstorage.ErrMultipartAmbiguous)
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(64))
+		if !errors.Is(err, ErrAmbiguousOutcome) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("Write() error = %v, want ambiguous and context.Canceled", err)
+		}
+		if fixture.client.headCalls != 0 {
+			t.Fatal("HEAD ran on a canceled context")
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("completion transport canceled while the context is usable", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		fixture.client.completeFn = func(context.Context, string, string, []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
+			fixture.events = append(fixture.events, "complete")
+			return cloudstorage.S3MultipartResult{}, context.Canceled
+		}
+
+		metadata, err := fixture.transport.Write(t.Context(), fixture.reservation, newStreamBody(64))
+		if err != nil {
+			t.Fatalf("Write() error = %v, want a verified object", err)
+		}
+		if metadata.Nonce != fixture.reservation.Nonce || metadata.SizeBytes != 64 {
+			t.Fatalf("metadata = %#v", metadata)
+		}
+		if fixture.client.headCalls != 1 {
+			t.Fatalf("HEAD calls = %d, want 1", fixture.client.headCalls)
+		}
+		fixture.assertEvents("begin", "part", "list", "complete", "head")
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("completion succeeded before cancellation", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.completeFn = func(context.Context, string, string, []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
+			fixture.events = append(fixture.events, "complete")
+			cancel()
+			return cloudstorage.S3MultipartResult{ETag: `"complete-etag"`}, nil
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(64))
+		if !errors.Is(err, ErrAmbiguousOutcome) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("Write() error = %v, want ambiguous and context.Canceled", err)
+		}
+		if fixture.client.headCalls != 0 {
+			t.Fatal("HEAD ran on a canceled context")
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("empty write", func(t *testing.T) {
+		fixture := newStreamFixture(t, 0)
+		fixture.forbidMultipartCalls()
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.putEmptyFn = func(context.Context, string, string, map[string]string) error {
+			fixture.events = append(fixture.events, "empty")
+			cancel()
+			return fmt.Errorf("%w: empty upload request failed", cloudstorage.ErrMultipartAmbiguous)
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(0))
+		if !errors.Is(err, ErrAmbiguousOutcome) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("Write() error = %v, want ambiguous and context.Canceled", err)
+		}
+		if fixture.client.headCalls != 0 {
+			t.Fatal("HEAD ran on a canceled context")
+		}
+		fixture.assertNoCleanup()
+	})
+}
+
+func TestS3StreamTransportKeepsReadOnlyListCancellationDefinitive(t *testing.T) {
+	t.Run("list reports cancellation", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.listFn = func(context.Context, string, string) ([]cloudstorage.S3MultipartPart, error) {
+			fixture.events = append(fixture.events, "list")
+			cancel()
+			return nil, context.Canceled
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(64))
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Write() error = %v, want context.Canceled", err)
+		}
+		if errors.Is(err, ErrAmbiguousOutcome) {
+			t.Fatalf("read-only listing reported ambiguity instead of cancellation: %v", err)
+		}
+		if fixture.client.completeCalls != 0 || fixture.client.headCalls != 0 {
+			t.Fatal("provider completion continued after a canceled listing")
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("ambiguous list error loses to cancellation", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.listFn = func(context.Context, string, string) ([]cloudstorage.S3MultipartPart, error) {
+			fixture.events = append(fixture.events, "list")
+			cancel()
+			return nil, fmt.Errorf("%w: list request failed", cloudstorage.ErrMultipartAmbiguous)
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(64))
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Write() error = %v, want context.Canceled", err)
+		}
+		if fixture.client.completeCalls != 0 || fixture.client.headCalls != 0 {
+			t.Fatal("provider completion continued after a canceled listing")
+		}
+		fixture.assertNoCleanup()
+	})
+}
+
+func TestS3StreamTransportDoesNotTreatNoProgressReadAsEOF(t *testing.T) {
+	t.Run("exact body completes", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		body := &streamSpuriousZeroBody{inner: newStreamBody(64)}
+
+		metadata, err := fixture.transport.Write(t.Context(), fixture.reservation, body)
+		if err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+		if metadata.SizeBytes != 64 || body.inner.remaining != 0 || body.inner.read != 64 {
+			t.Fatalf("metadata/remaining/read = %#v/%d/%d", metadata, body.inner.remaining, body.inner.read)
+		}
+	})
+
+	t.Run("extra byte is rejected", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		body := &streamSpuriousZeroBody{inner: newStreamBody(65)}
+
+		_, err := fixture.transport.Write(t.Context(), fixture.reservation, body)
+		if !errors.Is(err, ErrPartMismatch) {
+			t.Fatalf("Write() error = %v, want ErrPartMismatch", err)
+		}
+		if fixture.client.listCalls != 0 || fixture.client.completeCalls != 0 || fixture.client.headCalls != 0 {
+			t.Fatal("completion ran for a body longer than the reserved size")
+		}
+	})
+
+	t.Run("empty write rejects hidden byte", func(t *testing.T) {
+		fixture := newStreamFixture(t, 0)
+		fixture.forbidMultipartCalls()
+		body := &streamSpuriousZeroBody{inner: newStreamBody(1)}
+
+		_, err := fixture.transport.Write(t.Context(), fixture.reservation, body)
+		if !errors.Is(err, ErrPartMismatch) {
+			t.Fatalf("Write() error = %v, want ErrPartMismatch", err)
+		}
+		if fixture.client.putEmptyCalls != 0 || fixture.client.headCalls != 0 {
+			t.Fatal("empty write ran for a body longer than the reserved size")
+		}
+		fixture.assertNoCleanup()
+	})
+}
+
+func TestS3StreamTransportStopsPartReaderAfterEarlyResponse(t *testing.T) {
+	fixture := newStreamFixture(t, 1<<20)
+	started := make(chan struct{})
+	readerDone := make(chan struct{})
+	var partReader io.Reader
+	body := &streamSignalingBody{inner: newStreamBody(1 << 20), started: started}
+	fixture.client.uploadPartFn = func(ctx context.Context, key, uploadID string, number int, contentLength int64, reader io.Reader, now time.Time) (cloudstorage.S3MultipartPart, error) {
+		fixture.events = append(fixture.events, "part")
+		partReader = reader
+		// Like the HTTP transport, keep consuming the request body after the
+		// provider answered. The implementation must stop the reader before it
+		// returns.
+		go func() {
+			defer close(readerDone)
+			buffer := make([]byte, 1)
+			for {
+				if _, err := partReader.Read(buffer); err != nil {
+					return
+				}
+			}
+		}()
+		<-started
+		return cloudstorage.S3MultipartPart{Number: number, SizeBytes: contentLength, ETag: fmt.Sprintf(`"etag-%d"`, number)}, nil
+	}
+
+	_, err := fixture.transport.Write(t.Context(), fixture.reservation, body)
+	if !errors.Is(err, ErrPartMismatch) {
+		t.Fatalf("Write() error = %v, want ErrPartMismatch", err)
+	}
+	<-readerDone
+	if n, readErr := partReader.Read(make([]byte, 8)); n != 0 || readErr == nil || errors.Is(readErr, io.EOF) {
+		t.Fatalf("read after Write returned = %d, %v; want the stopped-reader error", n, readErr)
+	}
+	if fixture.client.listCalls != 0 || fixture.client.completeCalls != 0 || fixture.client.headCalls != 0 {
+		t.Fatal("an early provider response completed the object")
+	}
+	fixture.assertNoCleanup()
+}

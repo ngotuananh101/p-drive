@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"sync"
 	"time"
 
 	"app/services/cloudstorage"
@@ -51,6 +52,9 @@ func (t *S3StreamTransport) Write(ctx context.Context, reservation Reservation, 
 	deadline := reservation.CompletionDeadline()
 	if err := t.checkDeadline(ctx, deadline, "before the proxy write"); err != nil {
 		return ObjectMetadata{}, err
+	}
+	if cause := providerContextCause(ctx, nil); cause != nil {
+		return ObjectMetadata{}, cause
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -103,7 +107,7 @@ func (t *S3StreamTransport) writeMultipart(ctx context.Context, reservation Rese
 	stream := &s3StreamBody{reader: body, size: reservation.SizeBytes}
 	uploadID, err := t.client.BeginMultipartUpload(ctx, reservation.DestinationRef, reservation.ContentType, uploadMetadata(reservation))
 	if err != nil {
-		return ObjectMetadata{}, t.translate(err)
+		return ObjectMetadata{}, t.translateSideEffect(ctx, err)
 	}
 	if uploadID == "" {
 		return ObjectMetadata{}, fmt.Errorf("%w: provider returned no upload ID", ErrAmbiguousOutcome)
@@ -116,8 +120,11 @@ func (t *S3StreamTransport) writeMultipart(ctx context.Context, reservation Rese
 		size := expectedPartSize(plan, number)
 		part := stream.part(size)
 		providerPart, err := t.client.UploadMultipartPart(ctx, reservation.DestinationRef, uploadID, number, size, part, t.now(ctx).UTC())
+		// Stop the reader before the transport returns: net/http may answer
+		// early and keep consuming the caller body after Do returns.
+		part.Stop()
 		if err != nil {
-			return ObjectMetadata{}, t.translate(err)
+			return ObjectMetadata{}, t.translateSideEffect(ctx, err)
 		}
 		// Never trust a successful response over the actual forwarded count: a
 		// transport that stopped reading would otherwise complete a short part.
@@ -139,6 +146,11 @@ func (t *S3StreamTransport) writeMultipart(ctx context.Context, reservation Rese
 	}
 	providerParts, err := t.client.ListMultipartParts(ctx, reservation.DestinationRef, uploadID)
 	if err != nil {
+		// Listing provider parts is read-only, so an interrupted listing is a
+		// definitive cancellation: no visible completion was attempted.
+		if cause := providerContextCause(ctx, err); cause != nil {
+			return ObjectMetadata{}, cause
+		}
 		return ObjectMetadata{}, t.translate(err)
 	}
 	listed := make([]Part, len(providerParts))
@@ -227,7 +239,9 @@ func (t *S3StreamTransport) resolveWrite(ctx context.Context, reservation Reserv
 		return ObjectMetadata{}, errors.Join(ErrConditionalWriteUnsupported, writeErr)
 	case errors.Is(writeErr, cloudstorage.ErrConflict):
 		return ObjectMetadata{}, fmt.Errorf("%w: conditional write lost the no-clobber check", ErrDestinationConflict)
-	case errors.Is(writeErr, cloudstorage.ErrMultipartAmbiguous):
+	case errors.Is(writeErr, cloudstorage.ErrMultipartAmbiguous) || providerContextCause(ctx, writeErr) != nil:
+		// The visible write may already have been applied. Never re-send it;
+		// HEAD can reconcile the outcome unless the call context is canceled.
 		metadata, err := t.verifyCompleted(ctx, reservation)
 		if err == nil {
 			return metadata, nil
@@ -242,8 +256,14 @@ func (t *S3StreamTransport) resolveWrite(ctx context.Context, reservation Reserv
 }
 
 func (t *S3StreamTransport) verifyCompleted(ctx context.Context, reservation Reservation) (ObjectMetadata, error) {
+	if cause := providerContextCause(ctx, nil); cause != nil {
+		return ObjectMetadata{}, errors.Join(ErrAmbiguousOutcome, cause)
+	}
 	object, err := t.client.HeadMultipartObject(ctx, reservation.DestinationRef)
 	if err != nil {
+		if cause := providerContextCause(ctx, err); cause != nil {
+			return ObjectMetadata{}, errors.Join(ErrAmbiguousOutcome, cause)
+		}
 		return ObjectMetadata{}, fmt.Errorf("%w: the written object could not be verified", ErrAmbiguousOutcome)
 	}
 	metadata := objectMetadata(object)
@@ -251,6 +271,31 @@ func (t *S3StreamTransport) verifyCompleted(ctx context.Context, reservation Res
 		return ObjectMetadata{}, err
 	}
 	return metadata, nil
+}
+
+// providerContextCause reports a canceled or expired context carried by the
+// call or its error. A side-effecting request that fails this way may already
+// have reached the provider, so its outcome must stay ambiguous.
+func providerContextCause(ctx context.Context, err error) error {
+	if cause := ctx.Err(); cause != nil {
+		return cause
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// translateSideEffect keeps an interrupted side-effecting provider call
+// ambiguous; a definitive provider answer is still preserved by translate.
+func (t *S3StreamTransport) translateSideEffect(ctx context.Context, err error) error {
+	if cause := providerContextCause(ctx, err); cause != nil {
+		return errors.Join(ErrAmbiguousOutcome, cause)
+	}
+	return t.translate(err)
 }
 
 func (t *S3StreamTransport) translate(err error) error {
@@ -313,29 +358,53 @@ func (b *s3StreamBody) read(buffer []byte) (int, error) {
 	return n, err
 }
 
+// s3StreamNoProgressLimit bounds no-progress reads. The io.Reader contract
+// permits (0, nil), which means "nothing happened", not EOF; a reader that
+// never progresses must fail instead of accepting an unverified body length.
+const s3StreamNoProgressLimit = 100
+
 // ensureExhausted checks the caller body directly for a byte beyond the declared
 // size. It reads at most one byte and never forwards it.
 func (b *s3StreamBody) ensureExhausted() error {
 	var extra [1]byte
-	n, err := b.reader.Read(extra[:])
-	if n > 0 {
-		return fmt.Errorf("%w: proxy upload body is longer than the reserved size", ErrPartMismatch)
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
+	for attempt := 0; attempt < s3StreamNoProgressLimit; attempt++ {
+		n, err := b.reader.Read(extra[:])
+		if n > 0 {
+			return fmt.Errorf("%w: proxy upload body is longer than the reserved size", ErrPartMismatch)
+		}
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
 		return fmt.Errorf("%w: proxy upload body could not be verified", ErrPartMismatch)
 	}
-	return nil
+	return fmt.Errorf("%w: proxy upload body made no progress", ErrPartMismatch)
 }
 
+// errStreamPartStopped is returned to a transport that reads a part after the
+// proxy write has returned.
+var errStreamPartStopped = errors.New("proxy upload part reader was stopped")
+
 // s3StreamPart exposes exactly one part's bytes to the provider client and
-// counts what was actually consumed.
+// counts what was actually consumed. The mutex makes Stop wait for an in-flight
+// read, so the caller body is never read after Write returns and the consumed
+// count is stable when it is checked.
 type s3StreamPart struct {
 	body      *s3StreamBody
 	remaining int64
+	mu        sync.Mutex
 	consumed  int64
+	stopped   bool
 }
 
 func (p *s3StreamPart) Read(buffer []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopped {
+		return 0, errStreamPartStopped
+	}
 	if p.remaining == 0 {
 		return 0, io.EOF
 	}
@@ -349,4 +418,13 @@ func (p *s3StreamPart) Read(buffer []byte) (int, error) {
 		return n, io.ErrUnexpectedEOF
 	}
 	return n, err
+}
+
+// Stop freezes the reader after the provider call returns. net/http may still
+// hold the request body and keep reading it after Do returns; refusing further
+// reads keeps the caller's reader untouched once Write returns.
+func (p *s3StreamPart) Stop() {
+	p.mu.Lock()
+	p.stopped = true
+	p.mu.Unlock()
 }
