@@ -20,12 +20,20 @@ import (
 )
 
 const (
-	// MaxReservationTTL bounds every signed URL and reservation lifetime. It is
-	// the 600 second direct-upload part-URL ceiling; shorter credential expiry
-	// wins.
+	// MaxReservationTTL bounds a proxy reservation. Proxy uploads stream through
+	// pDrive, so the 600 second part-URL ceiling also bounds the reservation.
 	MaxReservationTTL = 10 * time.Minute
-	// DefaultReservationTTL applies when a caller does not request a shorter one.
+	// DefaultReservationTTL applies to a proxy reservation when the caller does
+	// not request a shorter one.
 	DefaultReservationTTL = MaxReservationTTL
+	// MaxMultipartReservationTTL bounds a browser multipart reservation. A
+	// browser needs many part URLs and may transfer a large object for hours,
+	// but the pending destination still blocks competing mutations, so the
+	// window stays finite and is capped at 24 hours.
+	MaxMultipartReservationTTL = 24 * time.Hour
+	// DefaultMultipartReservationTTL applies to a multipart reservation when the
+	// caller does not request a shorter one.
+	DefaultMultipartReservationTTL = MaxMultipartReservationTTL
 	// MinReservationTTL keeps signed URLs and the database's microsecond
 	// timestamps from collapsing a subsecond request onto its creation time.
 	MinReservationTTL = 1 * time.Second
@@ -135,6 +143,14 @@ func (r Reservation) Terminal() bool {
 	return r.Status != StatusPending
 }
 
+// CompletionDeadline is the last instant at which a completion attempt may
+// still create the object. A completion started before expiry gets one bounded
+// grace window; at the deadline the row may be swept and the destination
+// released, so the transport must not start a provider completion afterwards.
+func (r Reservation) CompletionDeadline() time.Time {
+	return r.ExpiresAt.Add(CompletionGrace)
+}
+
 // Plan returns the multipart plan. A proxy reservation has a zero plan.
 func (r Reservation) Plan() PartPlan {
 	if r.Transport != TransportMultipart || r.PartCount <= 0 {
@@ -148,7 +164,7 @@ func (r Reservation) Plan() PartPlan {
 // a completion authorized before the deadline has a bounded finish window.
 func completionInFlight(r Reservation, now time.Time) bool {
 	return r.Status == StatusPending && r.CompletionAttempted != nil &&
-		now.Before(r.ExpiresAt.Add(CompletionGrace))
+		now.Before(r.CompletionDeadline())
 }
 
 // mutationBlocked reports whether a folder mutation or disconnect must wait for
@@ -500,19 +516,33 @@ func (r Reservation) validateObject(object ObjectMetadata) error {
 	return nil
 }
 
-// reservationExpiry caps the requested lifetime by MaxReservationTTL and the
-// connection's credential expiry.
-func reservationExpiry(now time.Time, requested time.Duration, credentialExpiry *time.Time) (time.Time, error) {
+// reservationTTL returns the default and maximum reservation window for one
+// transport. Proxy uploads keep the 600 second part-URL ceiling; multipart
+// uploads get a bounded 24 hour browser transfer window.
+func reservationTTL(transport TransportKind) (defaultTTL, maxTTL time.Duration) {
+	if transport == TransportMultipart {
+		return DefaultMultipartReservationTTL, MaxMultipartReservationTTL
+	}
+	return DefaultReservationTTL, MaxReservationTTL
+}
+
+// reservationExpiry caps the requested lifetime by the transport-specific
+// maximum and the connection's credential expiry.
+func reservationExpiry(now time.Time, requested time.Duration, credentialExpiry *time.Time, transport TransportKind) (time.Time, error) {
+	if !transport.Valid() {
+		return time.Time{}, invalid("unknown upload transport")
+	}
 	if requested < 0 {
 		return time.Time{}, invalid("reservation lifetime cannot be negative")
 	}
+	defaultTTL, maxTTL := reservationTTL(transport)
 	if requested == 0 {
-		requested = DefaultReservationTTL
+		requested = defaultTTL
 	} else if requested < MinReservationTTL {
 		requested = MinReservationTTL
 	}
-	if requested > MaxReservationTTL {
-		requested = MaxReservationTTL
+	if requested > maxTTL {
+		requested = maxTTL
 	}
 	expiry := now.Add(requested)
 	if credentialExpiry != nil && credentialExpiry.Before(expiry) {

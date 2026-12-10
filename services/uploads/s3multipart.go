@@ -104,7 +104,9 @@ func (t *S3MultipartTransport) SignPart(ctx context.Context, reservation Reserva
 	if partNumber < 1 || partNumber > plan.PartCount {
 		return SignedPart{}, invalid("part number is outside the reserved multipart plan")
 	}
-	now := t.now().UTC()
+	// The presigner stamps X-Amz-Date from whole seconds. Truncate first so the
+	// advertised ExpiresAt is exactly the signed URL's expiry, never later.
+	now := t.now().UTC().Truncate(time.Second)
 	if !reservation.Live(now) {
 		return SignedPart{}, ErrReservationExpired
 	}
@@ -171,14 +173,49 @@ func (t *S3MultipartTransport) Complete(ctx context.Context, reservation Reserva
 	if reservation.CompletionAttempted == nil {
 		return ObjectMetadata{}, ErrCompletionNotAllowed
 	}
+	// The DB may sweep the reservation and release the destination at
+	// ExpiresAt+CompletionGrace. Check the elapsed deadline immediately before
+	// the provider write so a completion fetched earlier cannot outlive it.
+	if !t.now().UTC().Before(reservation.CompletionDeadline()) {
+		return ObjectMetadata{}, fmt.Errorf("%w: completion deadline has elapsed", ErrReservationExpired)
+	}
 	if err := verifyMultipartParts(reservation.Plan(), parts); err != nil {
 		return ObjectMetadata{}, err
 	}
-	providerParts := make([]cloudstorage.S3MultipartPart, len(parts))
-	for index, part := range parts {
-		providerParts[index] = cloudstorage.S3MultipartPart{Number: part.Number, SizeBytes: part.SizeBytes, ETag: part.ETag}
+	// Provenance: re-list from the provider instead of trusting the caller's
+	// slice. Browser-reported or handler-altered ETags cannot authorize a
+	// completion, and the completion body is the fresh provider listing.
+	listed, err := t.client.ListMultipartParts(ctx, reservation.DestinationRef, session.ID)
+	if err != nil {
+		if missingMultipartSession(err) {
+			// The session can disappear between BeginCompletion and this re-list
+			// when a previous completion attempt actually succeeded but its
+			// response was lost. Reconcile with HEAD instead of reporting a
+			// rejection; never re-send completion.
+			return t.resolveCompletion(ctx, reservation, errors.Join(cloudstorage.ErrMultipartAmbiguous, err))
+		}
+		return ObjectMetadata{}, t.translate(err)
 	}
-	if _, err := t.client.CompleteMultipartUpload(ctx, reservation.DestinationRef, session.ID, providerParts); err != nil {
+	providerParts := make([]Part, len(listed))
+	for index, part := range listed {
+		providerParts[index] = Part{Number: part.Number, SizeBytes: part.SizeBytes, ETag: part.ETag}
+	}
+	if err := verifyMultipartParts(reservation.Plan(), providerParts); err != nil {
+		return ObjectMetadata{}, err
+	}
+	if err := sameMultipartParts(parts, providerParts); err != nil {
+		return ObjectMetadata{}, err
+	}
+	completionParts := make([]cloudstorage.S3MultipartPart, len(providerParts))
+	for index, part := range providerParts {
+		completionParts[index] = cloudstorage.S3MultipartPart{Number: part.Number, SizeBytes: part.SizeBytes, ETag: part.ETag}
+	}
+	// Re-check immediately before the write: the provider listing above is a
+	// network call and may itself have crossed the deadline.
+	if !t.now().UTC().Before(reservation.CompletionDeadline()) {
+		return ObjectMetadata{}, fmt.Errorf("%w: completion deadline elapsed while listing provider parts", ErrReservationExpired)
+	}
+	if _, err := t.client.CompleteMultipartUpload(ctx, reservation.DestinationRef, session.ID, completionParts); err != nil {
 		return t.resolveCompletion(ctx, reservation, err)
 	}
 	return t.verifyCompleted(ctx, reservation)
@@ -284,6 +321,26 @@ func verifyMultipartParts(plan PartPlan, parts []Part) error {
 		}
 		if part.ETag == "" {
 			return fmt.Errorf("%w: part %d has no ETag", ErrPartMismatch, number)
+		}
+	}
+	return nil
+}
+
+func missingMultipartSession(err error) bool {
+	if errors.Is(err, cloudstorage.ErrMultipartObjectNotFound) {
+		return true
+	}
+	var providerErr *cloudstorage.S3MultipartError
+	return errors.As(err, &providerErr) && providerErr.Status == 404
+}
+
+func sameMultipartParts(caller, provider []Part) error {
+	if len(caller) != len(provider) {
+		return fmt.Errorf("%w: caller listed %d parts, provider has %d", ErrPartMismatch, len(caller), len(provider))
+	}
+	for index, part := range provider {
+		if caller[index] != part {
+			return fmt.Errorf("%w: part %d does not match the provider listing", ErrPartMismatch, index+1)
 		}
 	}
 	return nil

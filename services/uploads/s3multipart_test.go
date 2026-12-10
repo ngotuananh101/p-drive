@@ -128,6 +128,12 @@ func providerParts(parts []Part) []cloudstorage.S3MultipartPart {
 	return converted
 }
 
+func listingProvider(parts []Part) func(context.Context, string, string) ([]cloudstorage.S3MultipartPart, error) {
+	return func(context.Context, string, string) ([]cloudstorage.S3MultipartPart, error) {
+		return providerParts(parts), nil
+	}
+}
+
 func TestS3MultipartTransportKind(t *testing.T) {
 	transport := NewS3MultipartTransport(&fakeS3MultipartClient{}, nil)
 	if transport.Kind() != TransportMultipart {
@@ -379,7 +385,7 @@ func TestS3MultipartTransportCompleteRequiresAuthorizationAndExactParts(t *testi
 	reservation := newMultipartTestReservation(t, 9<<20, multipartTestNow.Add(10*time.Minute))
 	reservation.ProviderUploadID = "upload-1"
 	parts := multipartTestParts(reservation)
-	client := &fakeS3MultipartClient{}
+	client := &fakeS3MultipartClient{listFn: listingProvider(parts)}
 	transport := newMultipartTestTransport(client)
 
 	if _, err := transport.Complete(t.Context(), reservation, MultipartSession{ID: "upload-1"}, parts); !errors.Is(err, ErrCompletionNotAllowed) {
@@ -391,8 +397,175 @@ func TestS3MultipartTransportCompleteRequiresAuthorizationAndExactParts(t *testi
 	if _, err := transport.Complete(t.Context(), authorized, MultipartSession{ID: "upload-1"}, bad); !errors.Is(err, ErrPartMismatch) {
 		t.Fatalf("mismatched parts error = %v, want ErrPartMismatch", err)
 	}
+	forged := append([]Part(nil), parts...)
+	forged[0].ETag = `"forged-browser-etag"`
+	if _, err := transport.Complete(t.Context(), authorized, MultipartSession{ID: "upload-1"}, forged); !errors.Is(err, ErrPartMismatch) {
+		t.Fatalf("forged provider part error = %v, want ErrPartMismatch", err)
+	}
 	if client.completeCalls != 0 || client.headCalls != 0 {
 		t.Fatalf("provider calls = %d complete, %d head", client.completeCalls, client.headCalls)
+	}
+	if client.listCalls != 1 {
+		t.Fatalf("list calls = %d, want 1 provider re-list for the forged part check", client.listCalls)
+	}
+}
+
+func TestS3MultipartTransportCompleteRequiresProviderListedParts(t *testing.T) {
+	reservation := withCompletionAttempt(newMultipartTestReservation(t, 9<<20, multipartTestNow.Add(10*time.Minute)))
+	reservation.ProviderUploadID = "upload-1"
+	parts := multipartTestParts(reservation)
+
+	// The caller's list matches the plan but not the provider's authoritative
+	// listing: completion must not be attempted from caller-supplied ETags.
+	changed := providerParts(parts)
+	changed[0].ETag = `"provider-etag"`
+	client := &fakeS3MultipartClient{listFn: func(context.Context, string, string) ([]cloudstorage.S3MultipartPart, error) {
+		return changed, nil
+	}}
+	if _, err := newMultipartTestTransport(client).Complete(t.Context(), reservation, MultipartSession{ID: "upload-1"}, parts); !errors.Is(err, ErrPartMismatch) {
+		t.Fatalf("provider listing mismatch error = %v, want ErrPartMismatch", err)
+	}
+	if client.completeCalls != 0 || client.headCalls != 0 {
+		t.Fatalf("provider calls = %d complete, %d head", client.completeCalls, client.headCalls)
+	}
+
+	// A failed provider listing is ambiguous and also prevents a write.
+	failing := &fakeS3MultipartClient{listFn: func(context.Context, string, string) ([]cloudstorage.S3MultipartPart, error) {
+		return nil, errors.Join(cloudstorage.ErrMultipartAmbiguous, errors.New("lost"))
+	}}
+	if _, err := newMultipartTestTransport(failing).Complete(t.Context(), reservation, MultipartSession{ID: "upload-1"}, parts); !errors.Is(err, ErrAmbiguousOutcome) {
+		t.Fatalf("listing failure error = %v, want ErrAmbiguousOutcome", err)
+	}
+	if failing.completeCalls != 0 {
+		t.Fatalf("completion calls = %d, want 0", failing.completeCalls)
+	}
+
+	// A session that vanished after an earlier lost completion is reconciled by
+	// HEAD; completion is never re-sent.
+	missing := &fakeS3MultipartClient{
+		listFn: func(context.Context, string, string) ([]cloudstorage.S3MultipartPart, error) {
+			return nil, &cloudstorage.S3MultipartError{Operation: "list parts", Status: 404, Code: "NoSuchUpload", Kind: cloudstorage.ErrMultipartRejected}
+		},
+		headFn: func(_ context.Context, key string) (cloudstorage.S3MultipartObject, error) {
+			return cloudstorage.S3MultipartObject{Key: key, SizeBytes: reservation.SizeBytes, ContentType: reservation.ContentType, Nonce: reservation.Nonce}, nil
+		},
+	}
+	if _, err := newMultipartTestTransport(missing).Complete(t.Context(), reservation, MultipartSession{ID: "upload-1"}, parts); err != nil {
+		t.Fatalf("missing session with matching HEAD error = %v", err)
+	}
+	if missing.completeCalls != 0 || missing.headCalls != 1 {
+		t.Fatalf("missing session calls = %d complete, %d head", missing.completeCalls, missing.headCalls)
+	}
+
+	gone := &fakeS3MultipartClient{
+		listFn: func(context.Context, string, string) ([]cloudstorage.S3MultipartPart, error) {
+			return nil, &cloudstorage.S3MultipartError{Operation: "list parts", Status: 404, Code: "NoSuchUpload", Kind: cloudstorage.ErrMultipartRejected}
+		},
+		headFn: func(context.Context, string) (cloudstorage.S3MultipartObject, error) {
+			return cloudstorage.S3MultipartObject{}, &cloudstorage.S3MultipartError{Operation: "HEAD", Status: 404, Kind: cloudstorage.ErrMultipartObjectNotFound}
+		},
+	}
+	if _, err := newMultipartTestTransport(gone).Complete(t.Context(), reservation, MultipartSession{ID: "upload-1"}, parts); !errors.Is(err, ErrAmbiguousOutcome) {
+		t.Fatalf("missing session and missing HEAD error = %v, want ErrAmbiguousOutcome", err)
+	}
+	if gone.completeCalls != 0 {
+		t.Fatalf("completion calls = %d, want 0", gone.completeCalls)
+	}
+}
+
+func TestS3MultipartTransportCompleteChecksDeadlineBeforeProviderWrite(t *testing.T) {
+	reservation := withCompletionAttempt(newMultipartTestReservation(t, 9<<20, multipartTestNow.Add(-time.Minute)))
+	reservation.ProviderUploadID = "upload-1"
+	parts := multipartTestParts(reservation)
+	deadline := reservation.CompletionDeadline()
+	cases := map[string]time.Time{
+		"before deadline": deadline.Add(-time.Second),
+		"at deadline":     deadline,
+		"after deadline":  deadline.Add(time.Second),
+	}
+	for name, now := range cases {
+		t.Run(name, func(t *testing.T) {
+			client := &fakeS3MultipartClient{
+				listFn: listingProvider(parts),
+				completeFn: func(context.Context, string, string, []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
+					return cloudstorage.S3MultipartResult{ETag: `"final"`}, nil
+				},
+				headFn: func(_ context.Context, key string) (cloudstorage.S3MultipartObject, error) {
+					return cloudstorage.S3MultipartObject{Key: key, SizeBytes: reservation.SizeBytes, ContentType: reservation.ContentType, Nonce: reservation.Nonce}, nil
+				},
+			}
+			transport := newMultipartTestTransport(client)
+			transport.now = func() time.Time { return now }
+			_, err := transport.Complete(t.Context(), reservation, MultipartSession{ID: "upload-1"}, parts)
+			if !now.Before(deadline) {
+				if !errors.Is(err, ErrReservationExpired) {
+					t.Fatalf("Complete() error = %v, want ErrReservationExpired", err)
+				}
+				if client.listCalls != 0 || client.completeCalls != 0 || client.headCalls != 0 {
+					t.Fatalf("provider calls after deadline = %d list, %d complete, %d head", client.listCalls, client.completeCalls, client.headCalls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Complete() error = %v", err)
+			}
+			if client.completeCalls != 1 {
+				t.Fatalf("completion calls = %d, want 1", client.completeCalls)
+			}
+		})
+	}
+}
+
+func TestS3MultipartTransportCompleteRechecksDeadlineAfterProviderListing(t *testing.T) {
+	reservation := withCompletionAttempt(newMultipartTestReservation(t, 9<<20, multipartTestNow.Add(-time.Minute)))
+	reservation.ProviderUploadID = "upload-1"
+	parts := multipartTestParts(reservation)
+	current := multipartTestNow.Add(-time.Second)
+	client := &fakeS3MultipartClient{
+		listFn: func(context.Context, string, string) ([]cloudstorage.S3MultipartPart, error) {
+			current = multipartTestNow // the listing call crosses the deadline
+			return providerParts(parts), nil
+		},
+		completeFn: func(context.Context, string, string, []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
+			return cloudstorage.S3MultipartResult{ETag: `"final"`}, nil
+		},
+	}
+	transport := newMultipartTestTransport(client)
+	transport.now = func() time.Time { return current }
+	if _, err := transport.Complete(t.Context(), reservation, MultipartSession{ID: "upload-1"}, parts); !errors.Is(err, ErrReservationExpired) {
+		t.Fatalf("Complete() error = %v, want ErrReservationExpired after a slow listing", err)
+	}
+	if client.listCalls != 1 || client.completeCalls != 0 || client.headCalls != 0 {
+		t.Fatalf("provider calls = %d list, %d complete, %d head", client.listCalls, client.completeCalls, client.headCalls)
+	}
+}
+
+func TestS3MultipartTransportSignPartAdvertisesExactSignedLifetime(t *testing.T) {
+	base := multipartTestNow.Add(750 * time.Millisecond)
+	reservation := newMultipartTestReservation(t, 9<<20, base.Add(2*time.Hour))
+	reservation.ProviderUploadID = "upload-1"
+	var signedNow time.Time
+	var lifetime time.Duration
+	client := &fakeS3MultipartClient{presignFn: func(_ string, _ string, _ int, _ int64, now time.Time, gotLifetime time.Duration) (string, error) {
+		signedNow, lifetime = now, gotLifetime
+		return "https://signed.example/part", nil
+	}}
+	transport := newMultipartTestTransport(client)
+	transport.now = func() time.Time { return base }
+	signed, err := transport.SignPart(t.Context(), reservation, MultipartSession{ID: "upload-1"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The presigner stamps X-Amz-Date at whole-second precision, so the
+	// advertised expiry must be the exact second the signature starts from.
+	if !signedNow.Equal(multipartTestNow) {
+		t.Fatalf("presign now = %v, want whole-second %v", signedNow, multipartTestNow)
+	}
+	if lifetime != MaxPartURLLifetime {
+		t.Fatalf("lifetime = %s, want %s", lifetime, MaxPartURLLifetime)
+	}
+	if !signed.ExpiresAt.Equal(signedNow.Add(lifetime)) {
+		t.Fatalf("advertised expiry = %v, want exact %v", signed.ExpiresAt, signedNow.Add(lifetime))
 	}
 }
 
@@ -402,6 +575,7 @@ func TestS3MultipartTransportCompleteVerifiesHead(t *testing.T) {
 	parts := multipartTestParts(reservation)
 	var completedParts []cloudstorage.S3MultipartPart
 	client := &fakeS3MultipartClient{
+		listFn: listingProvider(parts),
 		completeFn: func(_ context.Context, key, uploadID string, gotParts []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
 			if key != "docs/file.bin" || uploadID != "upload-1" {
 				t.Fatalf("complete destination = %q, %q", key, uploadID)
@@ -431,8 +605,8 @@ func TestS3MultipartTransportCompleteVerifiesHead(t *testing.T) {
 	if len(completedParts) != len(parts) || completedParts[1].Number != 2 || completedParts[1].SizeBytes != 1<<20 || completedParts[1].ETag != parts[1].ETag {
 		t.Fatalf("completed parts = %#v", completedParts)
 	}
-	if client.completeCalls != 1 || client.headCalls != 1 {
-		t.Fatalf("provider calls = %d complete, %d head", client.completeCalls, client.headCalls)
+	if client.listCalls != 1 || client.completeCalls != 1 || client.headCalls != 1 {
+		t.Fatalf("provider calls = %d list, %d complete, %d head", client.listCalls, client.completeCalls, client.headCalls)
 	}
 }
 
@@ -484,6 +658,20 @@ func TestS3MultipartTransportCompleteClassifiesOutcomes(t *testing.T) {
 			},
 			want: ErrMetadataMismatch,
 		},
+		"embedded error and head verifies": {
+			completeErr: &cloudstorage.S3MultipartError{Operation: "complete", Status: 200, Code: "InternalError", Kind: cloudstorage.ErrMultipartAmbiguous},
+			head: func(_ context.Context, key string) (cloudstorage.S3MultipartObject, error) {
+				return cloudstorage.S3MultipartObject{Key: key, SizeBytes: 9 << 20, ContentType: "application/octet-stream", Nonce: strings.Repeat("ab", 32)}, nil
+			},
+			resolved: true,
+		},
+		"no such upload and head verifies": {
+			completeErr: &cloudstorage.S3MultipartError{Operation: "complete", Status: 404, Code: "NoSuchUpload", Kind: cloudstorage.ErrMultipartAmbiguous},
+			head: func(_ context.Context, key string) (cloudstorage.S3MultipartObject, error) {
+				return cloudstorage.S3MultipartObject{Key: key, SizeBytes: 9 << 20, ContentType: "application/octet-stream", Nonce: strings.Repeat("ab", 32)}, nil
+			},
+			resolved: true,
+		},
 		"success but head missing": {
 			head: func(context.Context, string) (cloudstorage.S3MultipartObject, error) {
 				return cloudstorage.S3MultipartObject{}, &cloudstorage.S3MultipartError{Operation: "HEAD", Status: 404, Kind: cloudstorage.ErrMultipartObjectNotFound}
@@ -504,6 +692,7 @@ func TestS3MultipartTransportCompleteClassifiesOutcomes(t *testing.T) {
 			completeErr := tc.completeErr
 			retries := 0
 			client := &fakeS3MultipartClient{
+				listFn: listingProvider(parts(reservation)),
 				completeFn: func(context.Context, string, string, []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
 					retries++
 					if completeErr != nil {

@@ -332,9 +332,17 @@ func (c *S3Client) CompleteMultipartUpload(ctx context.Context, key, uploadID st
 			if s3MultipartSafeValue(result.Code, 64) {
 				code = result.Code
 			}
-			kind := ErrMultipartRejected
-			if code == "NotImplemented" {
+			// A 200 with an embedded error means the provider received the
+			// completion and may already have processed it. Classify
+			// conservatively: only an explicit conditional-write rejection or
+			// no-clobber loss is definitive; every other embedded error is
+			// ambiguous and must be reconciled with HEAD, never retried.
+			kind := ErrMultipartAmbiguous
+			switch code {
+			case "NotImplemented":
 				kind = ErrConditionalUnsupported
+			case "PreconditionFailed":
+				kind = ErrConflict
 			}
 			return S3MultipartResult{}, &S3MultipartError{Operation: "complete", Status: http.StatusOK, Code: code, Kind: kind}
 		case "CompleteMultipartUploadResult":
@@ -344,6 +352,16 @@ func (c *S3Client) CompleteMultipartUpload(ctx context.Context, key, uploadID st
 		}
 	case http.StatusPreconditionFailed:
 		return S3MultipartResult{}, s3MultipartHTTPError("complete", res)
+	case http.StatusNotFound:
+		// NoSuchUpload after a completion only proves the session is gone: it
+		// may have completed and been removed. Treat it as ambiguous so the
+		// transport reconciles with HEAD instead of reporting a rejection.
+		err := s3MultipartHTTPError("complete", res)
+		var multipartErr *S3MultipartError
+		if errors.As(err, &multipartErr) {
+			return S3MultipartResult{}, &S3MultipartError{Operation: multipartErr.Operation, Status: multipartErr.Status, Code: multipartErr.Code, Kind: ErrMultipartAmbiguous}
+		}
+		return S3MultipartResult{}, fmt.Errorf("%w: completion session is missing", ErrMultipartAmbiguous)
 	case http.StatusConflict:
 		return S3MultipartResult{}, s3MultipartHTTPError("complete", res)
 	default:

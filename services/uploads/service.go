@@ -59,7 +59,7 @@ func (s *Service) Reserve(ctx context.Context, command ReserveCommand) (Reservat
 			reservation = existing
 			return nil
 		}
-		expiry, err := reservationExpiry(now, command.TTL, connection.CredentialExpiresAt)
+		expiry, err := reservationExpiry(now, command.TTL, connection.CredentialExpiresAt, command.Transport)
 		if err != nil {
 			return err
 		}
@@ -276,7 +276,7 @@ func (s *Service) Finalize(ctx context.Context, command FinalizeCommand) (Finali
 		case StatusExpired:
 			return ErrReservationExpired
 		}
-		if !now.Before(current.ExpiresAt.Add(CompletionGrace)) {
+		if !now.Before(current.CompletionDeadline()) {
 			_, _ = tx.MarkExpired(ctx, current.ID, now)
 			return ErrReservationExpired
 		}

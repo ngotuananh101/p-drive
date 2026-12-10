@@ -90,25 +90,61 @@ func TestReservationLiveAndTerminal(t *testing.T) {
 }
 
 func TestReservationExpiry(t *testing.T) {
-	expiry, err := reservationExpiry(testNow, 0, nil)
+	expiry, err := reservationExpiry(testNow, 0, nil, TransportProxy)
 	if err != nil || !expiry.Equal(testNow.Add(DefaultReservationTTL)) {
 		t.Fatalf("default expiry = %v, %v", expiry, err)
 	}
-	expiry, err = reservationExpiry(testNow, time.Hour, nil)
+	expiry, err = reservationExpiry(testNow, time.Hour, nil, TransportProxy)
 	if err != nil || !expiry.Equal(testNow.Add(MaxReservationTTL)) {
 		t.Fatalf("capped expiry = %v, %v", expiry, err)
 	}
 	credential := testNow.Add(time.Minute)
-	expiry, err = reservationExpiry(testNow, time.Hour, &credential)
+	expiry, err = reservationExpiry(testNow, time.Hour, &credential, TransportProxy)
 	if err != nil || !expiry.Equal(credential) {
 		t.Fatalf("credential expiry = %v, %v", expiry, err)
 	}
 	past := testNow.Add(-time.Second)
-	if _, err := reservationExpiry(testNow, time.Minute, &past); !errors.Is(err, ErrCredentialsExpired) {
+	if _, err := reservationExpiry(testNow, time.Minute, &past, TransportProxy); !errors.Is(err, ErrCredentialsExpired) {
 		t.Fatalf("expired credential error = %v", err)
 	}
-	if _, err := reservationExpiry(testNow, -time.Second, nil); !errors.Is(err, ErrInvalidReservation) {
+	if _, err := reservationExpiry(testNow, -time.Second, nil, TransportProxy); !errors.Is(err, ErrInvalidReservation) {
 		t.Fatalf("negative ttl error = %v", err)
+	}
+}
+
+func TestReservationExpiryWindowIsTransportSpecific(t *testing.T) {
+	proxy, err := reservationExpiry(testNow, 0, nil, TransportProxy)
+	if err != nil || !proxy.Equal(testNow.Add(MaxReservationTTL)) {
+		t.Fatalf("proxy default = %v, %v; want %v", proxy, err, testNow.Add(MaxReservationTTL))
+	}
+	multipart, err := reservationExpiry(testNow, 0, nil, TransportMultipart)
+	if err != nil || !multipart.Equal(testNow.Add(MaxMultipartReservationTTL)) {
+		t.Fatalf("multipart default = %v, %v; want %v", multipart, err, testNow.Add(MaxMultipartReservationTTL))
+	}
+	long, err := reservationExpiry(testNow, 48*time.Hour, nil, TransportMultipart)
+	if err != nil || !long.Equal(testNow.Add(MaxMultipartReservationTTL)) {
+		t.Fatalf("multipart cap = %v, %v; want %v", long, err, testNow.Add(MaxMultipartReservationTTL))
+	}
+	credential := testNow.Add(2 * time.Hour)
+	capped, err := reservationExpiry(testNow, 0, &credential, TransportMultipart)
+	if err != nil || !capped.Equal(credential) {
+		t.Fatalf("multipart credential cap = %v, %v; want %v", capped, err, credential)
+	}
+	if _, err := reservationExpiry(testNow, time.Minute, nil, TransportKind("bogus")); !errors.Is(err, ErrInvalidReservation) {
+		t.Fatalf("unknown transport error = %v, want ErrInvalidReservation", err)
+	}
+}
+
+func TestCompletionDeadlineIsExpiryPlusGrace(t *testing.T) {
+	reservation := Reservation{Status: StatusPending, ExpiresAt: testNow.Add(time.Hour)}
+	if got := reservation.CompletionDeadline(); !got.Equal(testNow.Add(time.Hour + CompletionGrace)) {
+		t.Fatalf("CompletionDeadline() = %v", got)
+	}
+	if !completionInFlight(Reservation{Status: StatusPending, ExpiresAt: testNow, CompletionAttempted: &testNow}, testNow.Add(CompletionGrace-time.Second)) {
+		t.Fatal("completion inside grace must be in flight")
+	}
+	if completionInFlight(Reservation{Status: StatusPending, ExpiresAt: testNow, CompletionAttempted: &testNow}, testNow.Add(CompletionGrace)) {
+		t.Fatal("completion at the deadline must not be in flight")
 	}
 }
 
@@ -185,26 +221,26 @@ func TestIndexedRef(t *testing.T) {
 }
 
 func TestReservationExpirySubsecondBoundary(t *testing.T) {
-	expiry, err := reservationExpiry(testNow, 250*time.Millisecond, nil)
+	expiry, err := reservationExpiry(testNow, 250*time.Millisecond, nil, TransportProxy)
 	if err != nil || !expiry.Equal(testNow.Add(MinReservationTTL)) {
 		t.Fatalf("subsecond ttl = %v, %v; want minimum %v", expiry, err, MinReservationTTL)
 	}
-	expiry, err = reservationExpiry(testNow, time.Nanosecond, nil)
+	expiry, err = reservationExpiry(testNow, time.Nanosecond, nil, TransportProxy)
 	if err != nil || !expiry.Equal(testNow.Add(MinReservationTTL)) {
 		t.Fatalf("nanosecond ttl = %v, %v; want minimum %v", expiry, err, MinReservationTTL)
 	}
 
 	shortCredential := testNow.Add(500 * time.Millisecond)
-	if _, err := reservationExpiry(testNow, time.Minute, &shortCredential); !errors.Is(err, ErrCredentialsExpired) {
+	if _, err := reservationExpiry(testNow, time.Minute, &shortCredential, TransportProxy); !errors.Is(err, ErrCredentialsExpired) {
 		t.Fatalf("temporary credential error = %v, want credentials expiry", err)
 	}
 	minimumCredential := testNow.Add(MinReservationTTL)
-	expiry, err = reservationExpiry(testNow, time.Minute, &minimumCredential)
+	expiry, err = reservationExpiry(testNow, time.Minute, &minimumCredential, TransportProxy)
 	if err != nil || !expiry.Equal(minimumCredential) {
 		t.Fatalf("minimum credential = %v, %v", expiry, err)
 	}
 	longerCredential := testNow.Add(1500 * time.Millisecond)
-	expiry, err = reservationExpiry(testNow, time.Minute, &longerCredential)
+	expiry, err = reservationExpiry(testNow, time.Minute, &longerCredential, TransportProxy)
 	if err != nil || !expiry.Equal(longerCredential) {
 		t.Fatalf("subsecond credential = %v, %v", expiry, err)
 	}

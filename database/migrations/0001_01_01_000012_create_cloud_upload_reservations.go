@@ -6,17 +6,12 @@ import (
 	"go.laravel.com/db"
 )
 
-// createCloudUploadReservations stores the durable destination and provenance
-// for one upload attempt. A pending row reserves one destination name so two
-// browsers cannot race for the same final object key; the partial unique index
-// is the cross-transaction backstop behind the connection-row lock.
-//
-// parent_id intentionally has no foreign key. Reservations are committed before
-// a provider object exists and outlive item rows: trash purge can remove the
-// parent while a completed reservation keeps its parent_ref snapshot as audit.
-// Referential validity is checked under the connection lock at reserve time.
-func createCloudUploadReservations(ctx context.Context) error {
-	_, err := db.Exec(ctx, `create table cloud_upload_reservations (
+// cloudUploadReservationsTableSQL is the reservation schema. The expiry window
+// is transport-specific: proxy uploads keep the 600 second part-URL ceiling,
+// while browser multipart uploads may legitimately run for up to 24 hours.
+// Keeping the two windows in one check constraint avoids a second table while
+// still bounding every row independently of the service code.
+const cloudUploadReservationsTableSQL = `create table cloud_upload_reservations (
  id bigserial primary key,
  user_id bigint not null references users(id) on delete cascade,
  connection_id bigint not null references cloud_connections(id) on delete cascade,
@@ -42,14 +37,26 @@ func createCloudUploadReservations(ctx context.Context) error {
  created_at timestamptz not null default now(),
  updated_at timestamptz not null default now(),
  check (expires_at >= created_at + interval '1 second'),
- check (expires_at <= created_at + interval '600 seconds'),
+ check (expires_at <= created_at + case when transport = 'proxy' then interval '600 seconds' else interval '86400 seconds' end),
  check (octet_length(parent_ref) <= 1024),
  check (octet_length(destination_ref) <= 1024),
  check (transport <> 'multipart' or (part_count > 0 and part_size > 0 and destination_ref <> '')),
  check (transport <> 'proxy' or (part_count = 0 and part_size = 0)),
  check (status <> 'completed' or (completed_at is not null and item_id is not null)),
  check (status <> 'aborted' or failure_code <> '')
-)`)
+)`
+
+// createCloudUploadReservations stores the durable destination and provenance
+// for one upload attempt. A pending row reserves one destination name so two
+// browsers cannot race for the same final object key; the partial unique index
+// is the cross-transaction backstop behind the connection-row lock.
+//
+// parent_id intentionally has no foreign key. Reservations are committed before
+// a provider object exists and outlive item rows: trash purge can remove the
+// parent while a completed reservation keeps its parent_ref snapshot as audit.
+// Referential validity is checked under the connection lock at reserve time.
+func createCloudUploadReservations(ctx context.Context) error {
+	_, err := db.Exec(ctx, cloudUploadReservationsTableSQL)
 	if err != nil {
 		return err
 	}

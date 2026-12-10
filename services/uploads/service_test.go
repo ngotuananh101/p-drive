@@ -182,6 +182,30 @@ func TestReserveSnapshotsParentAndMultipartPlan(t *testing.T) {
 	}
 }
 
+func TestReserveMultipartUsesBounded24HourWindow(t *testing.T) {
+	f := newFixture(t)
+	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
+	reservation := f.mustReserve(f.multipart("long.bin", 10))
+	if !reservation.ExpiresAt.Equal(testNow.Add(MaxMultipartReservationTTL)) {
+		t.Errorf("multipart default ExpiresAt = %v, want %v", reservation.ExpiresAt, testNow.Add(MaxMultipartReservationTTL))
+	}
+	if reservation.ExpiresAt.Sub(testNow) > 24*time.Hour {
+		t.Errorf("multipart window = %s, want at most 24h", reservation.ExpiresAt.Sub(testNow))
+	}
+
+	shorter := f.mustReserve(ReserveCommand{Transport: TransportMultipart, ParentID: ptrInt64(3), Name: "shorter.bin", SizeBytes: 10, ContentType: "application/octet-stream", IdempotencyKey: f.nextKey(), TTL: time.Hour})
+	if !shorter.ExpiresAt.Equal(testNow.Add(time.Hour)) {
+		t.Errorf("shorter multipart ExpiresAt = %v, want %v", shorter.ExpiresAt, testNow.Add(time.Hour))
+	}
+
+	credentialExpiry := testNow.Add(2 * time.Hour)
+	f.store.connection.CredentialExpiresAt = &credentialExpiry
+	capped := f.mustReserve(ReserveCommand{Transport: TransportMultipart, ParentID: ptrInt64(3), Name: "capped.bin", SizeBytes: 10, ContentType: "application/octet-stream", IdempotencyKey: f.nextKey()})
+	if !capped.ExpiresAt.Equal(credentialExpiry) {
+		t.Errorf("credential-capped multipart ExpiresAt = %v, want %v", capped.ExpiresAt, credentialExpiry)
+	}
+}
+
 func TestReserveCapsTTLAndCredentialExpiry(t *testing.T) {
 	f := newFixture(t)
 	credentialExpiry := testNow.Add(2 * time.Minute)
@@ -386,7 +410,7 @@ func TestAttachMultipartSessionRejectsProxyAndExpired(t *testing.T) {
 
 	f.store.parents[3] = Parent{ID: 3, ProviderRef: "docs/", Name: "docs"}
 	multipart := f.mustReserve(f.multipart("b.bin", 10))
-	f.advance(MaxReservationTTL + time.Second)
+	f.advance(MaxMultipartReservationTTL + time.Second)
 	_, err = f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
 		UserID: multipart.UserID, ConnectionID: multipart.ConnectionID, ReservationID: multipart.ID, SessionID: "session-2",
 	})
@@ -944,7 +968,7 @@ func TestBeginCompletionRetryDoesNotDiscardInFlightAttempt(t *testing.T) {
 func TestAttachPreservesInFlightCompletionGrace(t *testing.T) {
 	f := newFixture(t)
 	reservation := f.multipartReady("grace.bin", 10)
-	f.advance(MaxReservationTTL + CompletionGrace/2)
+	f.advance(MaxMultipartReservationTTL + CompletionGrace/2)
 	_, err := f.service.AttachMultipartSession(context.Background(), AttachSessionCommand{
 		UserID: reservation.UserID, ConnectionID: reservation.ConnectionID, ReservationID: reservation.ID, SessionID: "other-session",
 	})
