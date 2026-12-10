@@ -49,11 +49,12 @@ vi.mock('@heroui/react', async (importOriginal) => {
 import {
     UPLOAD_DIALOG_ENABLED,
     UploadDialog,
+    type UploadDialogSession,
     uploadDialogErrorMessage,
     uploadDialogView,
 } from '../../resources/js/components/UploadDialog';
 import type {
-    UploadController,
+    UploadActionAvailability,
     UploadControllerState,
     UploadErrorCode,
     UploadOutcome,
@@ -107,6 +108,24 @@ const completedOutcome: UploadOutcome = {
     },
 };
 
+const idleActions: UploadActionAvailability = {
+    start: true,
+    retryReserve: false,
+    reconcile: false,
+    cancel: false,
+};
+
+const noActions: UploadActionAvailability = {
+    start: false,
+    retryReserve: false,
+    reconcile: false,
+    cancel: false,
+};
+
+function eligibility(overrides: Partial<UploadActionAvailability>): UploadActionAvailability {
+    return { ...noActions, ...overrides };
+}
+
 function state(
     phase: UploadControllerState['phase'],
     reservation: UploadReservation | null = null,
@@ -115,39 +134,36 @@ function state(
     return { phase, reservation, outcome };
 }
 
-function fakeController(value: UploadControllerState) {
+function fakeSession(value: UploadControllerState, actions: UploadActionAvailability) {
     const spies = {
         start: vi.fn(),
         retryReserve: vi.fn(),
         reconcile: vi.fn(),
         cancel: vi.fn(),
     };
-    const controller = {
+    const session = {
+        connectionId: 4,
+        parentId: 9,
         ...spies,
         getState: () => value,
         subscribe: () => () => undefined,
+        actions: () => actions,
     };
 
-    return { controller: controller as unknown as UploadController, spies };
+    return { session: session as unknown as UploadDialogSession, spies };
 }
 
 function render(
     value: UploadControllerState,
-    { enabled = true, parentId = 9 as number | null }: { enabled?: boolean; parentId?: number | null } = {},
+    actions: UploadActionAvailability = idleActions,
+    { enabled = true }: { enabled?: boolean } = {},
 ) {
-    const { controller, spies } = fakeController(value);
+    const { session, spies } = fakeSession(value, actions);
 
     return {
         spies,
         markup: renderToStaticMarkup(
-            <UploadDialog
-                connectionId={4}
-                parentId={parentId}
-                theme="light"
-                enabled={enabled}
-                controller={controller}
-                onClose={() => undefined}
-            />,
+            <UploadDialog session={session} theme="light" enabled={enabled} onClose={() => undefined} />,
         ),
     };
 }
@@ -182,7 +198,7 @@ test('defaults the browser upload dialog capability off', () => {
 });
 
 test('renders nothing when the explicit capability is off', () => {
-    const { markup, spies } = render(state('idle'), { enabled: false });
+    const { markup, spies } = render(state('idle'), idleActions, { enabled: false });
 
     expect(markup).toBe('');
     for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled();
@@ -193,45 +209,53 @@ test('shows the file picker and no automatic request while idle', () => {
 
     expect(markup).toContain('id="upload-dialog-file"');
     expect(markup).toContain('type="file"');
-    expect(markup).toContain('Ready to upload from this browser.');
+    expect(markup).toContain(en.upload.status.ready);
+    expect(markup).toContain(en.upload.retained);
     expect(markup).toMatch(/<button[^>]*disabled[^>]*>[\s\S]*?Start upload/u);
     for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled();
 });
 
-test('reports a reservation attempt as busy and not closable', () => {
-    const view = uploadDialogView(state('reserving'));
+test('reports a reservation attempt as busy but still dismissable', () => {
+    const view = uploadDialogView(state('reserving'), noActions);
 
     expect(view.statusKey).toBe('upload.status.reserving');
     expect(view.progressStep).toBe(1);
     expect(view.busy).toBe(true);
-    expect(view.closable).toBe(false);
+    // Round-one review: the process is retained outside the dialog, so hiding the
+    // UI is allowed and never cancels or writes.
+    expect(view.closable).toBe(true);
     expect(view.showFilePicker).toBe(false);
     expect(view.canCancel).toBe(false);
     expect(view.canReconcile).toBe(false);
     expect(view.canRetryReserve).toBe(false);
     expect(view.errorKey).toBeNull();
+
+    const { markup } = render(state('reserving'), noActions);
+    const close = markup.match(/<button[^>]*>[\s\S]*?Close[\s\S]*?<\/button>/u)?.[0] ?? '';
+    expect(close).not.toContain('disabled');
 });
 
 test('reports multipart progress and explicit cancellation while uploading', () => {
-    const view = uploadDialogView(state('uploading', multipart));
+    const actions = eligibility({ cancel: true });
+    const view = uploadDialogView(state('uploading', multipart), actions);
 
     expect(view.statusKey).toBe('upload.status.uploading');
     expect(view.progressStep).toBe(2);
     expect(view.busy).toBe(true);
-    expect(view.closable).toBe(false);
+    expect(view.closable).toBe(true);
     expect(view.canCancel).toBe(true);
     expect(view.reservationName).toBe('archive.zip');
     expect(view.partCount).toBe(2);
 
-    const { markup } = render(state('uploading', multipart));
-    expect(markup).toContain('Uploading the file…');
-    expect(markup).toContain('Cancel upload');
+    const { markup } = render(state('uploading', multipart), actions);
+    expect(markup).toContain(en.upload.status.uploading);
+    expect(markup).toContain(en.upload.cancel);
     expect(markup).not.toContain('id="upload-dialog-file"');
     expect(markup).toMatch(/<progress[^>]*aria-label="Upload progress"/u);
 });
 
 test('reports finalization and its explicit cancellation', () => {
-    const view = uploadDialogView(state('finalizing', proxy));
+    const view = uploadDialogView(state('finalizing', proxy), eligibility({ cancel: true }));
 
     expect(view.statusKey).toBe('upload.status.finalizing');
     expect(view.progressStep).toBe(3);
@@ -240,12 +264,13 @@ test('reports finalization and its explicit cancellation', () => {
     expect(view.partCount).toBeNull();
 });
 
-test('offers only closing after a completed upload', () => {
-    const view = uploadDialogView(state('completed', multipart, completedOutcome));
+test('shows completed copy, a fresh picker, and no dead actions after completion', () => {
+    const view = uploadDialogView(state('completed', multipart, completedOutcome), eligibility({ start: true }));
 
     expect(view.statusKey).toBe('upload.status.completed');
     expect(view.busy).toBe(false);
     expect(view.closable).toBe(true);
+    expect(view.showFilePicker).toBe(true);
     expect(view.canCancel).toBe(false);
     expect(view.canReconcile).toBe(false);
     expect(view.canRetryReserve).toBe(false);
@@ -253,12 +278,14 @@ test('offers only closing after a completed upload', () => {
     expect(view.alreadyCompleted).toBe(false);
 
     const rerun: UploadOutcome = { ...completedOutcome, alreadyCompleted: true };
-    const markup = render(state('completed', multipart, rerun)).markup;
-    expect(markup).toContain('Upload completed.');
-    expect(markup).toContain('This upload was already completed. pDrive did not upload it again.');
+    const markup = render(state('completed', multipart, rerun), eligibility({ start: true })).markup;
+    expect(markup).toContain(en.upload.status.completed);
+    expect(markup).toContain(en.upload.alreadyCompleted);
+    expect(markup).toContain(en.upload.completedHint);
+    expect(markup).toContain('id="upload-dialog-file"');
 });
 
-test('keeps cancellation explicit after a failed part write', () => {
+test('keeps cancellation explicit and controller-derived after a failed part write', () => {
     const outcome: UploadOutcome = {
         kind: 'failed',
         error: { code: 'part_rejected', phase: 'part', status: 412 },
@@ -266,21 +293,23 @@ test('keeps cancellation explicit after a failed part write', () => {
         canReconcile: false,
     };
     const value = state('failed', multipart, outcome);
-    const view = uploadDialogView(value);
+    const actions = eligibility({ cancel: true });
+    const view = uploadDialogView(value, actions);
 
     expect(view.statusKey).toBe('upload.status.failed');
     expect(view.closable).toBe(true);
+    expect(view.showFilePicker).toBe(false);
     expect(view.canCancel).toBe(true);
     expect(view.canRetryReserve).toBe(false);
     expect(view.canReconcile).toBe(false);
     expect(view.errorKey).toBe('upload.error.part');
 
-    const { markup } = render(value);
-    expect(markup).toContain('Upload failed.');
-    expect(markup).toContain('The upload part was rejected. Cancel this upload before starting again.');
-    expect(markup).toContain('Cancel upload');
-    expect(buttonTexts(markup)).not.toContain('Retry reservation');
-    expect(buttonTexts(markup)).not.toContain('Check result');
+    const { markup } = render(value, actions);
+    expect(markup).toContain(en.upload.status.failed);
+    expect(markup).toContain(en.upload.failedHint);
+    expect(buttonTexts(markup)).toContain(en.upload.cancel);
+    expect(buttonTexts(markup)).not.toContain(en.upload.retryReserve);
+    expect(buttonTexts(markup)).not.toContain(en.upload.reconcile);
 });
 
 test('offers the same-key reserve retry only after an ambiguous reserve', () => {
@@ -291,19 +320,21 @@ test('offers the same-key reserve retry only after an ambiguous reserve', () => 
         canReconcile: false,
     };
     const value = state('ambiguous', null, outcome);
-    const view = uploadDialogView(value);
+    const actions = eligibility({ retryReserve: true });
+    const view = uploadDialogView(value, actions);
 
     expect(view.statusKey).toBe('upload.status.ambiguous');
     expect(view.canRetryReserve).toBe(true);
     expect(view.canReconcile).toBe(false);
     expect(view.canCancel).toBe(false);
+    expect(view.showFilePicker).toBe(false);
     expect(view.closable).toBe(true);
 
-    const { markup } = render(value);
-    expect(markup).toContain('Upload outcome unknown.');
-    expect(markup).toContain('Retry reservation');
-    expect(markup).not.toContain('Cancel upload');
-    expect(markup).not.toContain('Check result');
+    const { markup } = render(value, actions);
+    expect(markup).toContain(en.upload.status.ambiguous);
+    expect(markup).toContain(en.upload.retryReserve);
+    expect(markup).not.toContain(en.upload.cancel);
+    expect(markup).not.toContain(en.upload.reconcile);
 });
 
 test('offers reconcile only for an ambiguous completion that was sent', () => {
@@ -314,30 +345,82 @@ test('offers reconcile only for an ambiguous completion that was sent', () => {
         canReconcile: true,
     };
     const value = state('ambiguous', multipart, outcome);
-    const view = uploadDialogView(value);
+    const actions = eligibility({ reconcile: true, cancel: true });
+    const view = uploadDialogView(value, actions);
 
     expect(view.canReconcile).toBe(true);
     expect(view.canRetryReserve).toBe(false);
     expect(view.canCancel).toBe(true);
+    expect(view.showFilePicker).toBe(false);
 
-    const { markup } = render(value);
-    expect(markup).toContain('Check result');
-    expect(markup).toContain('Cancel upload');
-    expect(markup).not.toContain('Retry reservation');
+    const { markup } = render(value, actions);
+    expect(markup).toContain(en.upload.reconcile);
+    expect(markup).toContain(en.upload.cancel);
+    expect(markup).not.toContain(en.upload.retryReserve);
 });
 
-test('retains no retry after a definitive cancel failure', () => {
-    const outcome: UploadOutcome = {
+test('takes cancel eligibility from the controller, not from a reservation heuristic', () => {
+    // The old view heuristic would offer Cancel for any uploading reservation. The
+    // controller says no (e.g. an in-flight cancel or a dead cancellation), and the
+    // view must not invent the action.
+    const dead = uploadDialogView(state('uploading', multipart), noActions);
+    expect(dead.canCancel).toBe(false);
+    const markup = render(state('uploading', multipart), noActions).markup;
+    expect(markup).not.toContain(en.upload.cancel);
+
+    const partFailure: UploadOutcome = {
+        kind: 'failed',
+        error: { code: 'part_rejected', phase: 'part', status: 412 },
+        canRetryReserve: false,
+        canReconcile: false,
+    };
+    const eligible = uploadDialogView(state('failed', multipart, partFailure), eligibility({ cancel: true }));
+    expect(eligible.canCancel).toBe(true);
+});
+
+test('shows a fresh picker after a resolved failure or a terminal cancel', () => {
+    const resolvedFailure: UploadOutcome = {
+        kind: 'failed',
+        error: { code: 'invalid', phase: 'reserve', status: 422 },
+        canRetryReserve: false,
+        canReconcile: false,
+    };
+    const failedView = uploadDialogView(state('failed', null, resolvedFailure), eligibility({ start: true }));
+    expect(failedView.showFilePicker).toBe(true);
+    expect(failedView.canCancel).toBe(false);
+    expect(render(state('failed', null, resolvedFailure), eligibility({ start: true })).markup).toContain(
+        'id="upload-dialog-file"',
+    );
+
+    const terminalCancel: UploadOutcome = {
         kind: 'failed',
         error: { code: 'aborted', phase: 'cancel', status: 409 },
         canRetryReserve: false,
         canReconcile: false,
     };
-    const view = uploadDialogView(state('failed', multipart, outcome));
+    const cancelledView = uploadDialogView(state('failed', multipart, terminalCancel), eligibility({ start: true }));
+    expect(cancelledView.showFilePicker).toBe(true);
+    expect(cancelledView.canCancel).toBe(false);
+    expect(cancelledView.errorKey).toBe('upload.error.aborted');
+});
+
+test('explains a definitive cancel failure without offering a dead or fresh action', () => {
+    const outcome: UploadOutcome = {
+        kind: 'failed',
+        error: { code: 'conflict', phase: 'cancel', status: 409 },
+        canRetryReserve: false,
+        canReconcile: false,
+    };
+    const value = state('failed', multipart, outcome);
+    const view = uploadDialogView(value, noActions);
 
     expect(view.canCancel).toBe(false);
-    expect(view.canRetryReserve).toBe(false);
-    expect(view.canReconcile).toBe(false);
+    expect(view.showFilePicker).toBe(false);
+
+    const { markup } = render(value, noActions);
+    expect(markup).toContain(en.upload.cancelFailedHint);
+    expect(buttonTexts(markup)).not.toContain(en.upload.cancel);
+    expect(buttonTexts(markup)).not.toContain(en.upload.start);
 });
 
 test('has no automatic navigation, cancellation, retry, or legacy fallback in the dialog', () => {
@@ -353,11 +436,14 @@ test('has no automatic navigation, cancellation, retry, or legacy fallback in th
     ]) {
         expect(source).not.toContain(forbidden);
     }
-    // Only the explicit user handlers may call these controller operations.
-    expect(source).toContain('void controller.start(');
-    expect(source).toContain('void controller.retryReserve()');
-    expect(source).toContain('void controller.reconcile()');
-    expect(source).toContain('void controller.cancel()');
+    // Only the explicit user handlers may call these session operations, and the
+    // dialog consumes a pinned retained session rather than creating a controller.
+    expect(source).toContain('session: UploadDialogSession');
+    expect(source).toContain('void session.start(');
+    expect(source).toContain('session.retryReserve()');
+    expect(source).toContain('session.reconcile()');
+    expect(source).toContain('session.cancel()');
+    expect(source).toContain('useSyncExternalStore(session.subscribe, session.getState');
 });
 
 test('maps every upload error code to a rendered translation key', () => {

@@ -2,7 +2,14 @@ import { Button, Form, Modal } from '@heroui/react';
 import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PendingButton } from './PendingButton';
-import { UploadController, type UploadControllerState, type UploadErrorCode } from './upload';
+import {
+    UploadController,
+    type UploadActionAvailability,
+    type UploadControllerState,
+    type UploadErrorCode,
+    type UploadItem,
+    type UploadOutcome,
+} from './upload';
 
 /**
  * Explicit capability for the browser direct-upload flow. The reviewed
@@ -103,32 +110,29 @@ export type UploadDialogView = {
 };
 
 /**
- * The dialog renders only what the controller state says. Every retry,
- * reconciliation, and cancellation is an explicit user action: no effect,
- * timer, router, or automatic call exists here, so navigating or unmounting
- * cannot cancel, retry, or fall back to a legacy upload request.
+ * The dialog renders only what the controller state and controller-derived
+ * actions say. Retries, reconciliation, and cancellation are explicit user
+ * actions: no effect, timer, router, or automatic call exists here, so
+ * navigating or hiding the UI cannot act. Closing merely hides the retained
+ * session; the attempt (and its key) stays available for recovery.
  */
-export function uploadDialogView(state: UploadControllerState): UploadDialogView {
+export function uploadDialogView(state: UploadControllerState, actions: UploadActionAvailability): UploadDialogView {
     const reservation = state.reservation;
     const outcome = state.outcome;
     const failure = outcome?.kind === 'failed' || outcome?.kind === 'ambiguous' ? outcome : null;
     const busy = state.phase === 'reserving' || state.phase === 'uploading' || state.phase === 'finalizing';
-    const activePhase =
-        state.phase === 'uploading' ||
-        state.phase === 'finalizing' ||
-        state.phase === 'failed' ||
-        state.phase === 'ambiguous';
-    const terminalCancelFailure = failure?.kind === 'failed' && failure.error.phase === 'cancel';
 
     return {
         statusKey: statusKeys[state.phase],
         progressStep: progressSteps[state.phase],
         busy,
-        closable: !busy,
-        showFilePicker: state.phase === 'idle',
-        canCancel: reservation !== null && activePhase && !terminalCancelFailure,
-        canReconcile: state.phase === 'ambiguous' && outcome?.kind === 'ambiguous' && outcome.canReconcile,
-        canRetryReserve: failure?.canRetryReserve === true,
+        // The process is retained by Home, so the UI can always be dismissed; that
+        // action never cancels or writes.
+        closable: true,
+        showFilePicker: actions.start,
+        canCancel: actions.cancel,
+        canReconcile: actions.reconcile,
+        canRetryReserve: actions.retryReserve,
         errorKey: failure ? uploadDialogErrorMessage(failure.error.code) : null,
         reservationName: reservation?.name ?? null,
         partCount: reservation?.partCount ?? null,
@@ -137,70 +141,151 @@ export function uploadDialogView(state: UploadControllerState): UploadDialogView
     };
 }
 
-type UploadDialogProps = {
+export type UploadDestination = {
     connectionId: number;
-    parentId?: number | null;
+    parentId: number | null;
+};
+
+/**
+ * One retained upload attempt for a pinned destination. The session owns the
+ * controller so the dialog can be closed and reopened without losing the
+ * attempt or replacing its idempotency key; Home owns the session, not the
+ * dialog. It performs no request and starts no attempt by itself.
+ */
+export class UploadDialogSession {
+    readonly connectionId: number;
+    readonly parentId: number | null;
+    readonly controller: UploadController;
+
+    constructor(connectionId: number, parentId: number | null, controller: UploadController) {
+        this.connectionId = connectionId;
+        this.parentId = parentId;
+        this.controller = controller;
+    }
+
+    getState = (): UploadControllerState => this.controller.getState();
+
+    subscribe = (listener: () => void): (() => void) => this.controller.subscribe(listener);
+
+    actions = (): UploadActionAvailability => this.controller.actions();
+
+    start = (file: File): Promise<UploadOutcome> => this.controller.start({ file, parentId: this.parentId });
+
+    retryReserve = (): Promise<UploadOutcome> => this.controller.retryReserve();
+
+    reconcile = (): Promise<UploadOutcome> => this.controller.reconcile();
+
+    cancel = (): Promise<UploadOutcome> => this.controller.cancel();
+}
+
+export type UploadDialogSessionStoreOptions = {
+    makeController?: (destination: UploadDestination) => UploadController;
+    onCompleted?: (session: UploadDialogSession, item: UploadItem) => void;
+};
+
+/**
+ * Home-owned retention seam. Sessions are keyed by the pinned destination and
+ * reused across dialog open/close, so reopening never creates a new key or
+ * replaces an unresolved attempt. The store itself sends nothing; only explicit
+ * session methods do. `onCompleted` reports a verified completion outcome once
+ * per item so Home can refresh the destination folder.
+ */
+export class UploadDialogSessionStore {
+    private readonly sessions = new Map<string, UploadDialogSession>();
+    private readonly stops: Array<() => void> = [];
+    private readonly options: UploadDialogSessionStoreOptions;
+
+    constructor(options: UploadDialogSessionStoreOptions = {}) {
+        this.options = options;
+    }
+
+    get retainedCount(): number {
+        return this.sessions.size;
+    }
+
+    sessionFor(connectionId: number, parentId: number | null): UploadDialogSession {
+        const key = `${connectionId}:${parentId ?? 'root'}`;
+        const existing = this.sessions.get(key);
+        if (existing) return existing;
+
+        const controller =
+            this.options.makeController?.({ connectionId, parentId }) ?? new UploadController({ connectionId });
+        const session = new UploadDialogSession(connectionId, parentId, controller);
+        this.sessions.set(key, session);
+        this.watchCompletion(session);
+
+        return session;
+    }
+
+    /** Stops observing retained sessions; the controllers and attempts are untouched. */
+    dispose() {
+        for (const stop of this.stops) stop();
+        this.stops.length = 0;
+    }
+
+    private watchCompletion(session: UploadDialogSession) {
+        if (!this.options.onCompleted) return;
+
+        let lastItemId: number | null = null;
+        this.stops.push(
+            session.subscribe(() => {
+                const outcome = session.getState().outcome;
+                if (outcome?.kind !== 'completed') {
+                    lastItemId = null;
+
+                    return;
+                }
+                if (outcome.item.id === lastItemId) return;
+                lastItemId = outcome.item.id;
+                this.options.onCompleted?.(session, outcome.item);
+            }),
+        );
+    }
+}
+
+type UploadDialogProps = {
+    session: UploadDialogSession;
     theme: 'light' | 'dark';
     enabled?: boolean;
-    controller?: UploadController;
     onClose: () => void;
 };
 
-export function UploadDialog({
-    connectionId,
-    parentId = null,
-    theme,
-    enabled = UPLOAD_DIALOG_ENABLED,
-    controller,
-    onClose,
-}: UploadDialogProps) {
+export function UploadDialog({ session, theme, enabled = UPLOAD_DIALOG_ENABLED, onClose }: UploadDialogProps) {
     if (!enabled) return null;
 
-    return (
-        <ActiveUploadDialog
-            connectionId={connectionId}
-            parentId={parentId}
-            theme={theme}
-            controller={controller}
-            onClose={onClose}
-        />
-    );
+    return <ActiveUploadDialog session={session} theme={theme} onClose={onClose} />;
 }
 
-function ActiveUploadDialog({
-    connectionId,
-    parentId,
-    theme,
-    controller: provided,
-    onClose,
-}: Omit<UploadDialogProps, 'enabled'>) {
+function ActiveUploadDialog({ session, theme, onClose }: Omit<UploadDialogProps, 'enabled'>) {
     const { t } = useTranslation();
-    const [owned] = useState(() => (provided ? null : new UploadController({ connectionId })));
-    const controller = provided ?? (owned as UploadController);
-    const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState);
+    const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
+    const actions = session.actions();
     const [file, setFile] = useState<File | null>(null);
     const [cancelling, setCancelling] = useState(false);
-    const view = uploadDialogView(state);
+    const view = uploadDialogView(state, actions);
+    // A cancellation in flight is no longer "available" to the controller, but its
+    // button must stay visible with a spinner until the outcome settles.
+    const showCancel = view.canCancel || cancelling;
 
     function start(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (!file || view.busy) return;
-        void controller.start({ file, parentId });
+        if (!file || !view.showFilePicker) return;
+        void session.start(file);
     }
 
     function cancel() {
         setCancelling(true);
-        void controller.cancel().finally(() => setCancelling(false));
+        void session.cancel().finally(() => setCancelling(false));
     }
 
     return (
         <Modal
             isOpen
             onOpenChange={(open) => {
-                if (!open && view.closable) onClose();
+                if (!open) onClose();
             }}
         >
-            <Modal.Backdrop isDismissable={view.closable} isKeyboardDismissDisabled={!view.closable}>
+            <Modal.Backdrop>
                 <Modal.Container size="sm" placement="center">
                     <Modal.Dialog
                         data-theme={theme}
@@ -214,6 +299,7 @@ function ActiveUploadDialog({
                             <Modal.Body className="grid w-full gap-3 text-xs">
                                 <p className="text-auth-muted">{t('upload.hint')}</p>
                                 <p className="text-auth-muted">{t('upload.pinned')}</p>
+                                <p className="text-auth-muted">{t('upload.retained')}</p>
                                 <div role="status" className="grid gap-1.5">
                                     <p className="font-bold">{t(view.statusKey)}</p>
                                     {view.busy && (
@@ -237,6 +323,9 @@ function ActiveUploadDialog({
                                 {view.completedName !== null && <p>{t('upload.completedHint')}</p>}
                                 {state.phase === 'cancelled' && <p>{t('upload.cancelledHint')}</p>}
                                 {state.phase === 'failed' && <p>{t('upload.failedHint')}</p>}
+                                {state.outcome?.kind === 'failed' && state.outcome.error.phase === 'cancel' && (
+                                    <p>{t('upload.cancelFailedHint')}</p>
+                                )}
                                 {view.errorKey !== null && (
                                     <p role="alert" className="text-danger">
                                         {t(view.errorKey)}
@@ -261,8 +350,7 @@ function ActiveUploadDialog({
                                     <PendingButton
                                         type="button"
                                         variant="secondary"
-                                        isPending={state.phase === 'finalizing'}
-                                        onPress={() => void controller.reconcile()}
+                                        onPress={() => void session.reconcile()}
                                         className="pdrive-button pdrive-button--secondary"
                                     >
                                         {t('upload.reconcile')}
@@ -272,14 +360,13 @@ function ActiveUploadDialog({
                                     <PendingButton
                                         type="button"
                                         variant="secondary"
-                                        isPending={state.phase === 'reserving'}
-                                        onPress={() => void controller.retryReserve()}
+                                        onPress={() => void session.retryReserve()}
                                         className="pdrive-button pdrive-button--secondary"
                                     >
                                         {t('upload.retryReserve')}
                                     </PendingButton>
                                 )}
-                                {view.canCancel && (
+                                {showCancel && (
                                     <PendingButton
                                         type="button"
                                         variant="secondary"
@@ -303,7 +390,6 @@ function ActiveUploadDialog({
                                 <Button
                                     type="button"
                                     variant="secondary"
-                                    isDisabled={!view.closable}
                                     onPress={onClose}
                                     className="pdrive-button pdrive-button--secondary"
                                 >

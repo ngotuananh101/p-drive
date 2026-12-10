@@ -7,8 +7,10 @@ const dialog = readFileSync(new URL('../../resources/js/components/UploadDialog.
 
 test('keeps the new Home upload flow behind an explicit default-off capability', () => {
     expect(UPLOAD_DIALOG_ENABLED).toBe(false);
-    expect(home).toContain("import { UploadDialog, UPLOAD_DIALOG_ENABLED } from '../components/UploadDialog';");
-    expect(home).toContain('{UPLOAD_DIALOG_ENABLED && uploadDialog && (');
+    expect(home).toContain("from '../components/UploadDialog';");
+    expect(home).toContain('UploadDialogSessionStore');
+    expect(home).toContain('type UploadDialogSession');
+    expect(home).toContain('{UPLOAD_DIALOG_ENABLED && uploadOpen && uploadSession && (');
     expect(home).toContain('enabled={UPLOAD_DIALOG_ENABLED}');
 });
 
@@ -19,28 +21,34 @@ test('keeps the legacy upload dialog and its route unchanged while the capabilit
     expect(home).toContain("rawAction === 'folder' ||");
 });
 
-test('pins the destination parent and connection when the dialog opens', () => {
-    expect(home).toContain('onUpload={(parentId) => setUploadDialog({ connectionId: selectedCloud.id, parentId })}');
-    expect(home).toContain('connectionId={uploadDialog.connectionId}');
-    expect(home).toContain('parentId={uploadDialog.parentId}');
-    // The dialog reads the captured state, never the live URL/folder of the browser.
+test('pins the destination parent and connection on a retained session', () => {
+    expect(home).toContain('setUploadSession(uploadSessions.sessionFor(selectedCloud.id, parentId));');
+    expect(home).toContain('session={uploadSession}');
+    // The dialog renders the captured session, never the live URL/folder.
     expect(home).not.toContain('parentId={parent}');
+    expect(home).not.toContain('connectionId={uploadSession');
 });
 
-test('does not cancel, retry, or reconcile an upload on navigation or close', () => {
-    expect(home).toContain('onClose={() => setUploadDialog(null)}');
+test('hides the dialog without cancelling or discarding the retained attempt', () => {
+    expect(home).toContain('onClose={() => setUploadOpen(false)}');
+    expect(home).not.toContain('setUploadSession(null)');
     expect(home).not.toMatch(/\.(cancel|retryReserve|reconcile)\(\)/u);
-    for (const forbidden of ['useEffect(() => {\n                    if (uploadDialog', 'setTimeout']) {
-        expect(home).not.toContain(forbidden);
-    }
-    // The dialog itself owns no effects/timers/router, so unmounting it cannot act.
+    // Retention lives in Home; the dialog owns no effect/timer/router, so hiding
+    // or unmounting the UI can never cancel, retry, or fall back.
     expect(dialog).not.toContain('useEffect');
     expect(dialog).not.toContain('@inertiajs');
+    expect(home).not.toContain('new UploadController');
+});
+
+test('refreshes the destination folder after a verified completion using Home conventions', () => {
+    expect(home).toContain('onCompleted: (session, item) =>');
+    expect(home).toContain('completedUpload?.connectionId === selectedCloud.id ? completedUpload : null');
+    expect(home).toContain('refreshUpload={');
+    expect(home).toContain('if (refreshUpload && refreshUpload.parentId === parent) refresh();');
+    expect(home).toContain('refresh();');
 });
 
 test('never falls back to the legacy upload request after a new-flow attempt', () => {
-    expect(dialog).toContain('import { UploadController');
-    expect(dialog).toContain('UploadController');
     for (const forbidden of ['/items/upload', 'items/upload', 'FormData', 'fetch(']) {
         expect(dialog).not.toContain(forbidden);
     }

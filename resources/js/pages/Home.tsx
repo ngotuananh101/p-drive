@@ -14,7 +14,12 @@ import { downloadLink } from '../components/filePreview';
 import { PendingButton } from '../components/PendingButton';
 import { S3FileDialog, S3FileMenu, S3TrashDialog, type S3FileAction } from '../components/S3FileActions';
 import { S3FolderProgress } from '../components/S3FolderProgress';
-import { UploadDialog, UPLOAD_DIALOG_ENABLED } from '../components/UploadDialog';
+import {
+    UploadDialog,
+    UPLOAD_DIALOG_ENABLED,
+    UploadDialogSessionStore,
+    type UploadDialogSession,
+} from '../components/UploadDialog';
 import { type CloudConnection, ProviderIcon, WorkspaceIcon, providerNames } from '../components/workspace';
 import { OverviewCards, RecentFiles, type OverviewState } from '../components/workspaceOverview';
 import { useLogout } from '../hooks/useLogout';
@@ -115,9 +120,29 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
     const [connectionsResult, setConnectionsResult] = useState<{ revision: number; failed: boolean }>();
     const [editingCloud, setEditingCloud] = useState<CloudConnection | null>(null);
     const [deletingCloud, setDeletingCloud] = useState<CloudConnection | null>(null);
-    // Captured when the upload starts so navigating to another folder or connection
-    // cannot retarget, cancel, or retry the pinned attempt.
-    const [uploadDialog, setUploadDialog] = useState<{ connectionId: number; parentId: number | null } | null>(null);
+    const [completedUpload, setCompletedUpload] = useState<{
+        connectionId: number;
+        parentId: number | null;
+        itemId: number;
+        nonce: number;
+    } | null>(null);
+    // Home owns retained upload sessions so hiding the dialog never discards an
+    // unresolved attempt or replaces its idempotency key. Opening a destination
+    // again recovers the same controller, including terminal/ambiguous outcomes.
+    const [uploadSessions] = useState(
+        () =>
+            new UploadDialogSessionStore({
+                onCompleted: (session, item) =>
+                    setCompletedUpload((current) => ({
+                        connectionId: session.connectionId,
+                        parentId: session.parentId,
+                        itemId: item.id,
+                        nonce: (current?.nonce ?? 0) + 1,
+                    })),
+            }),
+    );
+    const [uploadSession, setUploadSession] = useState<UploadDialogSession | null>(null);
+    const [uploadOpen, setUploadOpen] = useState(false);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -199,7 +224,11 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                         theme={theme}
                         folders={folders}
                         search={location.search}
-                        onUpload={(parentId) => setUploadDialog({ connectionId: selectedCloud.id, parentId })}
+                        onUpload={(parentId) => {
+                            setUploadSession(uploadSessions.sessionFor(selectedCloud.id, parentId));
+                            setUploadOpen(true);
+                        }}
+                        refreshUpload={completedUpload?.connectionId === selectedCloud.id ? completedUpload : null}
                     />
                 ) : selectedID !== null ? (
                     !failed && (
@@ -281,14 +310,12 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                         onDeleted={cloudDeleted}
                     />
                 )}
-                {UPLOAD_DIALOG_ENABLED && uploadDialog && (
+                {UPLOAD_DIALOG_ENABLED && uploadOpen && uploadSession && (
                     <UploadDialog
-                        key={uploadDialog.connectionId + ':' + (uploadDialog.parentId ?? 'root')}
-                        connectionId={uploadDialog.connectionId}
-                        parentId={uploadDialog.parentId}
+                        session={uploadSession}
                         theme={theme}
                         enabled={UPLOAD_DIALOG_ENABLED}
-                        onClose={() => setUploadDialog(null)}
+                        onClose={() => setUploadOpen(false)}
                     />
                 )}
             </div>
@@ -302,12 +329,14 @@ function CloudBrowser({
     folders,
     search,
     onUpload,
+    refreshUpload,
 }: {
     cloud: CloudConnection;
     theme: 'light' | 'dark';
     folders: FolderLink[];
     search: string;
     onUpload: (parentId: number | null) => void;
+    refreshUpload: { parentId: number | null; itemId: number; nonce: number } | null;
 }) {
     const { t, language } = useAppLanguage();
     const params = new URLSearchParams(search);
@@ -369,6 +398,12 @@ function CloudBrowser({
     const canWrite = status === 'active' && provider === 's3';
     const showFileMenu = canWrite || (status === 'active' && visible.some((item) => item.kind === 'file'));
     const refresh = useCallback(() => setAttempt((current) => current + 1), []);
+    // A verified completion refreshes only the folder it landed in, using the same
+    // attempt counter as the rest of Home's item mutations. The token is ignored
+    // for other connections and until the user is viewing that destination.
+    useEffect(() => {
+        if (refreshUpload && refreshUpload.parentId === parent) refresh();
+    }, [parent, refresh, refreshUpload]);
     const completeFolderOperation = useCallback(
         (operationID: number) => {
             if (!inlineOperationIDs.current.has(operationID)) refresh();

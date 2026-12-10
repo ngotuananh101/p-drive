@@ -134,6 +134,21 @@ export type StartUploadInput = {
     contentType?: string;
 };
 
+/**
+ * What the controller will actually do right now. Each flag mirrors the exact
+ * precondition of the corresponding explicit method: `cancel` is false once a
+ * cancellation is in flight, once the reservation is already terminal, or after
+ * a definitive cancel failure (so a dead DELETE is never offered); `reconcile`
+ * requires a completion request that was actually sent and a still-ambiguous
+ * state; `retryReserve` requires an unresolved keyed attempt with no reservation.
+ */
+export type UploadActionAvailability = {
+    start: boolean;
+    retryReserve: boolean;
+    reconcile: boolean;
+    cancel: boolean;
+};
+
 export type UploadControllerOptions = {
     connectionId: number;
     fetchImpl?: typeof fetch;
@@ -559,6 +574,45 @@ export class UploadController {
 
         return () => {
             this.listeners.delete(listener);
+        };
+    };
+
+    /**
+     * Reads the actionable surface without mutating state or sending anything.
+     * The dialog renders these flags verbatim instead of re-deriving them.
+     */
+    actions = (): UploadActionAvailability => {
+        const busy = this.busyEpoch !== null;
+        const attempt = this.attempt;
+        const last = this.state.outcome;
+        const reservation = attempt?.reservation ?? null;
+        const cancelable =
+            !busy &&
+            this.cancelTask === null &&
+            this.state.phase !== 'cancelled' &&
+            this.state.phase !== 'completed' &&
+            reservation !== null &&
+            !(attempt?.cancelState === 'failed' && attempt?.lastCancelFailure != null);
+
+        return {
+            start: !busy && !this.unresolvedAttempt(),
+            retryReserve:
+                !busy &&
+                attempt !== null &&
+                reservation === null &&
+                last !== null &&
+                last.kind === 'ambiguous' &&
+                last.canRetryReserve,
+            reconcile:
+                !busy &&
+                attempt !== null &&
+                reservation !== null &&
+                attempt.completionAttempted &&
+                this.state.phase === 'ambiguous' &&
+                last !== null &&
+                last.kind === 'ambiguous' &&
+                last.canReconcile,
+            cancel: cancelable,
         };
     };
 
