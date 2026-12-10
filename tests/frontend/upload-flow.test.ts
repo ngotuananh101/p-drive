@@ -412,6 +412,13 @@ test('retries only reserve with the same idempotency key after an ambiguous rese
     expect(calls).toHaveLength(1);
     expect(keyCalls).toEqual(['attempt-1']);
 
+    // There is no reservation ID, so there is nothing to cancel; only the same
+    // reserve attempt/key may be retried.
+    const cancelled = await controller.cancel();
+    expect(failure(cancelled).error.code).toBe('invalid_state');
+    expect(calls).toHaveLength(1);
+    expect(keyCalls).toEqual(['attempt-1']);
+
     const second = await controller.retryReserve();
 
     expect(second.kind).toBe('completed');
@@ -1267,4 +1274,312 @@ test('notifies subscribers through the attempt and stops after unsubscribe', asy
     await controller.start({ file: invalid });
 
     expect(phases).toEqual(['reserving', 'uploading', 'completed']);
+});
+
+test('releases the attempt after a terminal DELETE while preserving the truthful outcome', async () => {
+    const file = new File(['abc'], 'report.pdf', { type: 'application/pdf' });
+    const cases = [
+        {
+            name: 'completed',
+            response: () => jsonResponse({ code: 'completed' }, 409),
+            expectedKind: 'failed',
+            expectedCode: 'completed',
+        },
+        {
+            name: 'expired',
+            response: () => jsonResponse({ code: 'expired' }, 410),
+            expectedKind: 'failed',
+            expectedCode: 'expired',
+        },
+        {
+            name: 'aborted',
+            response: () =>
+                jsonResponse({
+                    status: 'aborted',
+                    upload: proxyReservation({
+                        status: 'aborted',
+                        name: 'report.pdf',
+                        parent_id: null,
+                        size_bytes: 3,
+                        content_type: 'application/pdf',
+                    }),
+                }),
+            expectedKind: 'cancelled',
+            expectedCode: null,
+        },
+        {
+            name: 'aborted-conflict',
+            response: () => jsonResponse({ code: 'aborted' }, 409),
+            expectedKind: 'failed',
+            expectedCode: 'aborted',
+        },
+    ] as const;
+
+    for (const terminal of cases) {
+        const keyCalls: string[] = [];
+        let reserveAttempts = 0;
+        const { calls, controller } = testController(
+            (call) => {
+                if (call.url === RESERVE_PATH) {
+                    reserveAttempts += 1;
+                    return jsonResponse(
+                        {
+                            upload: proxyReservation({
+                                name: 'report.pdf',
+                                parent_id: null,
+                                size_bytes: 3,
+                                content_type: 'application/pdf',
+                            }),
+                        },
+                        201,
+                    );
+                }
+                if (call.url.endsWith('/content')) {
+                    if (reserveAttempts === 1) return jsonResponse({ code: 'ambiguous' }, 502);
+                    return jsonResponse(
+                        proxyCompletion(
+                            { name: 'report.pdf', parent_id: null, size_bytes: 3 },
+                            {
+                                name: 'report.pdf',
+                                parent_id: null,
+                                size_bytes: 3,
+                                content_type: 'application/pdf',
+                            },
+                        ),
+                    );
+                }
+                if (call.init.method === 'DELETE') return terminal.response();
+                throw new Error(`unexpected request ${call.url}`);
+            },
+            {
+                idempotencyKey: () => {
+                    const key = `key-${keyCalls.length + 1}`;
+                    keyCalls.push(key);
+                    return key;
+                },
+            },
+        );
+
+        const started = await controller.start({ file });
+        expect(failure(started).kind).toBe('ambiguous');
+        expect(calls.filter((call) => call.init.method === 'DELETE')).toHaveLength(0);
+
+        const cancelled = await controller.cancel();
+        if (terminal.expectedKind === 'cancelled') {
+            expect(cancelled.kind).toBe('cancelled');
+        } else {
+            const failureOutcome = failure(cancelled);
+            expect(failureOutcome.kind).toBe('failed');
+            expect(failureOutcome.error.code).toBe(terminal.expectedCode);
+            expect(failureOutcome.canReconcile).toBe(false);
+        }
+
+        const terminalState = controller.getState();
+        expect(terminalState.phase).toBe(terminal.expectedKind === 'cancelled' ? 'cancelled' : 'failed');
+        expect(terminalState.reservation?.id).toBe(7);
+        if (terminal.expectedCode === null) {
+            expect(terminalState.outcome?.kind).toBe('cancelled');
+        } else {
+            if (!terminalState.outcome) throw new Error('expected a terminal outcome');
+            expect(failure(terminalState.outcome).error.code).toBe(terminal.expectedCode);
+        }
+        expect(calls.filter((call) => call.init.method === 'DELETE')).toHaveLength(1);
+        expect(keyCalls).toEqual(['key-1']);
+
+        // The terminal reservation no longer owns the attempt; a fresh upload is
+        // allowed and uses a new key. The failure/cancelled outcome was preserved.
+        const restarted = await controller.start({ file });
+        expect(restarted.kind).toBe('completed');
+        expect(reserveAttempts).toBe(2);
+        expect(keyCalls).toEqual(['key-1', 'key-2']);
+        const reserves = calls.filter((call) => call.url === RESERVE_PATH);
+        expect(reserves).toHaveLength(2);
+        expect(jsonBody(reserves[1]).idempotency_key).toBe('key-2');
+    }
+});
+
+test('does not release an attempt on pending, unknown, server, or lost DELETE', async () => {
+    const file = new File(['abc'], 'report.pdf', { type: 'application/pdf' });
+    const cases = [
+        {
+            name: 'pending',
+            response: () => jsonResponse({ code: 'completion_pending' }, 409),
+            expectedKind: 'ambiguous',
+        },
+        { name: 'unknown', response: () => jsonResponse({}, 409), expectedKind: 'failed' },
+        { name: 'server', response: () => jsonResponse({ code: 'upload_failed' }, 500), expectedKind: 'ambiguous' },
+        {
+            name: 'lost',
+            response: () => {
+                throw new TypeError('network lost');
+            },
+            expectedKind: 'ambiguous',
+        },
+    ] as const;
+
+    for (const item of cases) {
+        const keyCalls: string[] = [];
+        let reserveAttempts = 0;
+        const { calls, controller } = testController(
+            (call) => {
+                if (call.url === RESERVE_PATH) {
+                    reserveAttempts += 1;
+                    return jsonResponse(
+                        {
+                            upload: proxyReservation({
+                                name: 'report.pdf',
+                                parent_id: null,
+                                size_bytes: 3,
+                                content_type: 'application/pdf',
+                            }),
+                        },
+                        201,
+                    );
+                }
+                if (call.url.endsWith('/content')) return jsonResponse({ code: 'ambiguous' }, 502);
+                if (call.init.method === 'DELETE') return item.response();
+                throw new Error(`unexpected request ${call.url}`);
+            },
+            {
+                idempotencyKey: () => {
+                    const key = `key-${keyCalls.length + 1}`;
+                    keyCalls.push(key);
+                    return key;
+                },
+            },
+        );
+
+        await controller.start({ file });
+        const cancelled = await controller.cancel();
+        expect(cancelled.kind).toBe(item.expectedKind);
+        expect(controller.getState().reservation?.id).toBe(7);
+        expect(calls.filter((call) => call.init.method === 'DELETE')).toHaveLength(1);
+
+        const blocked = await controller.start({ file });
+        expect(failure(blocked).error.code).toBe('invalid_state');
+        expect(reserveAttempts).toBe(1);
+        expect(keyCalls).toEqual(['key-1']);
+        expect(calls.filter((call) => call.url === RESERVE_PATH)).toHaveLength(1);
+        expect(calls.filter((call) => call.init.method === 'DELETE')).toHaveLength(1);
+    }
+});
+
+test('allows explicit cancel and a fresh re-upload after a definitive pre-claim part mismatch', async () => {
+    const { file } = trackedFile('abcdefghijkl');
+    const keyCalls: string[] = [];
+    let reserveAttempts = 0;
+    let putAttempts = 0;
+    let finalizeAttempts = 0;
+    const { calls, controller } = testController(
+        (call) => {
+            if (call.url === RESERVE_PATH) {
+                reserveAttempts += 1;
+                return jsonResponse({ upload: reservation() }, 201);
+            }
+            if (call.url.endsWith('/parts')) return jsonResponse(signedPart(jsonBody(call).part_number));
+            if (call.url.startsWith('https://provider.example/')) {
+                putAttempts += 1;
+                return putAttempts === 1
+                    ? jsonResponse({ code: 'part_mismatch' }, 412)
+                    : new Response(null, { status: 200 });
+            }
+            if (call.init.method === 'DELETE') {
+                return jsonResponse({ status: 'aborted', upload: reservation({ status: 'aborted' }) });
+            }
+            if (call.url.endsWith('/finalize')) {
+                finalizeAttempts += 1;
+                return jsonResponse(completion());
+            }
+            throw new Error(`unexpected request ${call.url}`);
+        },
+        {
+            idempotencyKey: () => {
+                const key = `key-${keyCalls.length + 1}`;
+                keyCalls.push(key);
+                return key;
+            },
+        },
+    );
+
+    const first = await controller.start({ file, parentId: 9 });
+    const mismatch = failure(first);
+    expect(mismatch.kind).toBe('failed');
+    expect(mismatch.error.code).toBe('part_rejected');
+    expect(mismatch.canReconcile).toBe(false);
+    expect(putAttempts).toBe(1);
+    expect(finalizeAttempts).toBe(0);
+
+    // No blind retry: the failed reservation must be cancelled first.
+    const blocked = await controller.start({ file, parentId: 9 });
+    expect(failure(blocked).error.code).toBe('invalid_state');
+    expect(reserveAttempts).toBe(1);
+    expect(putAttempts).toBe(1);
+    expect(keyCalls).toEqual(['key-1']);
+
+    const cancelled = await controller.cancel();
+    expect(cancelled.kind).toBe('cancelled');
+
+    const reuploaded = await controller.start({ file, parentId: 9 });
+    expect(reuploaded.kind).toBe('completed');
+    expect(reserveAttempts).toBe(2);
+    expect(putAttempts).toBe(3);
+    expect(finalizeAttempts).toBe(1);
+    expect(keyCalls).toEqual(['key-1', 'key-2']);
+    expect(calls.filter((call) => call.url === RESERVE_PATH)).toHaveLength(2);
+    expect(calls.filter((call) => call.url.endsWith('/finalize'))).toHaveLength(1);
+});
+
+test('pins ambiguous multipart finalize to explicit reconcile without a re-PUT', async () => {
+    const { file } = trackedFile('abcdefghijkl');
+    const cases = [
+        {
+            name: 'lost',
+            first: () => {
+                throw new TypeError('network lost');
+            },
+        },
+        { name: '500', first: () => jsonResponse({ code: 'upload_failed' }, 500) },
+        { name: 'pending', first: () => jsonResponse({ code: 'completion_pending' }, 409) },
+        { name: 'malformed', first: () => jsonResponse({}, 200) },
+    ] as const;
+
+    for (const item of cases) {
+        let putAttempts = 0;
+        let signAttempts = 0;
+        let finalizeAttempts = 0;
+        const { calls, controller } = testController((call) => {
+            if (call.url === RESERVE_PATH) return jsonResponse({ upload: reservation() }, 201);
+            if (call.url.endsWith('/parts')) {
+                signAttempts += 1;
+                return jsonResponse(signedPart(jsonBody(call).part_number));
+            }
+            if (call.url.startsWith('https://provider.example/')) {
+                putAttempts += 1;
+                return new Response(null, { status: 200 });
+            }
+            if (call.url.endsWith('/finalize')) {
+                finalizeAttempts += 1;
+                return finalizeAttempts === 1 ? item.first() : jsonResponse(completion());
+            }
+            throw new Error(`unexpected request ${call.url}`);
+        });
+
+        const outcome = await controller.start({ file, parentId: 9 });
+        const ambiguous = failure(outcome);
+        expect(ambiguous.kind).toBe('ambiguous');
+        expect(ambiguous.canReconcile).toBe(true);
+        expect(putAttempts).toBe(2);
+        expect(signAttempts).toBe(2);
+        expect(finalizeAttempts).toBe(1);
+
+        const reconciled = await controller.reconcile();
+
+        expect(reconciled.kind).toBe('completed');
+        expect(putAttempts).toBe(2);
+        expect(signAttempts).toBe(2);
+        expect(finalizeAttempts).toBe(2);
+        const finalizeCalls = calls.filter((call) => call.url.endsWith('/finalize'));
+        expect(finalizeCalls).toHaveLength(2);
+        expect(finalizeCalls.map((call) => jsonBody(call))).toEqual([{}, {}]);
+    }
 });

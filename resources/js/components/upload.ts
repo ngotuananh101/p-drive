@@ -212,6 +212,8 @@ type Attempt = {
     completionAttempted: boolean;
     cancelState: 'none' | 'ambiguous' | 'failed' | 'cancelled';
     lastCancelFailure: UploadFailureOutcome | null;
+    // Set only for a proven terminal reservation; the state/outcome stay truthful.
+    resolved: boolean;
 };
 
 type ProtocolOptions = {
@@ -594,6 +596,7 @@ export class UploadController {
             completionAttempted: false,
             cancelState: 'none',
             lastCancelFailure: null,
+            resolved: false,
         };
         this.attempt = attempt;
         const epoch = ++this.generation;
@@ -680,18 +683,22 @@ export class UploadController {
      * Explicit user cancellation. Nothing in this controller calls DELETE on its
      * own. A lost DELETE is ambiguous; calling cancel again is the only retry and
      * it targets the same reservation. A definitive cancel failure is retained
-     * and never retried. Any in-flight upload result is invalidated immediately so
-     * a late provider response cannot write state or issue another request.
+     * and never retried. A definitive terminal reservation (aborted/expired/
+     * completed) releases the attempt so a new upload may start, while the state
+     * keeps the truthful outcome and terminal reservation. Pending, lost, and
+     * unknown outcomes never release it. Any in-flight upload result is
+     * invalidated immediately so a late provider response cannot write state or
+     * issue another request.
      */
     cancel = (): Promise<UploadOutcome> => {
         if (this.cancelTask) return this.cancelTask;
-        const attempt = this.attempt;
-        if (!attempt?.reservation) {
-            return Promise.resolve(this.failure(new UploadProtocolError('invalid_state', 'cancel')));
-        }
         if (this.state.phase === 'cancelled') return Promise.resolve({ kind: 'cancelled' });
         if (this.state.phase === 'completed') {
             return Promise.resolve(this.failure(new UploadProtocolError('completed', 'cancel')));
+        }
+        const attempt = this.attempt;
+        if (!attempt?.reservation) {
+            return Promise.resolve(this.failure(new UploadProtocolError('invalid_state', 'cancel')));
         }
         if (attempt.cancelState === 'failed' && attempt.lastCancelFailure) {
             return Promise.resolve(attempt.lastCancelFailure);
@@ -725,6 +732,7 @@ export class UploadController {
             attempt.lastCancelFailure = null;
             const outcome: UploadOutcome = { kind: 'cancelled' };
             this.setState({ phase: 'cancelled', reservation, outcome });
+            this.releaseAttempt(attempt);
 
             return outcome;
         } catch (error) {
@@ -737,6 +745,15 @@ export class UploadController {
                 reservation: attempt.reservation,
                 outcome: failure,
             });
+            if (
+                failure.kind === 'failed' &&
+                failure.error.phase === 'cancel' &&
+                (failure.error.code === 'aborted' ||
+                    failure.error.code === 'completed' ||
+                    failure.error.code === 'expired')
+            ) {
+                this.releaseAttempt(attempt);
+            }
 
             return failure;
         }
@@ -1009,8 +1026,12 @@ export class UploadController {
         });
     }
 
+    private releaseAttempt(attempt: Attempt) {
+        if (this.attempt === attempt) attempt.resolved = true;
+    }
+
     private unresolvedAttempt(): boolean {
-        if (!this.attempt) return false;
+        if (!this.attempt || this.attempt.resolved) return false;
         if (this.state.phase === 'ambiguous') return true;
 
         return (
