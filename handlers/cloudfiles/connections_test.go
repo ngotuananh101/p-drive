@@ -578,7 +578,7 @@ func TestEditConnectionDetailsReturnsFullAccessKeyWithoutSecrets(t *testing.T) {
 	}
 	got = mapKeys(s3Fields)
 	slices.Sort(got)
-	if !slices.Equal(got, []string{"access_key_id", "bucket", "endpoint", "region", "temporary_credentials"}) {
+	if !slices.Equal(got, []string{"access_key_id", "bucket", "direct_download", "endpoint", "region", "temporary_credentials"}) {
 		t.Fatalf("s3 fields = %v", got)
 	}
 	if bytes.Contains(data, []byte("wJalrXUtnFEMI")) || bytes.Contains(data, []byte("encrypted")) {

@@ -78,6 +78,8 @@
         "endpoint": "Endpoint",
         "bucket": "Bucket",
         "region": "Region",
+        "directDownload": "Direct download",
+        "directDownloadHint": "Downloads redirect to the storage endpoint, so the endpoint must be reachable from the browser. The link is valid for up to 10 minutes; anyone who has it can download the file until then.",
         "currentAccessKey": "Current Access Key ID",
         "replacement": "Replace credentials (optional)",
         "replacementHint": "Leave both fields empty to keep the current credentials.",

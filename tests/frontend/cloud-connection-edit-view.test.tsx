@@ -23,6 +23,7 @@ const fullDetails: CloudEditDetails = {
         region: 'us-east-1',
         access_key_id: 'AKIAIOSFODNN7EXAMPLE',
         temporary_credentials: false,
+        direct_download: false,
     },
 };
 
@@ -53,6 +54,7 @@ function renderForm(
             onNameChange={() => undefined}
             onAccessKeyChange={() => undefined}
             onSecretKeyChange={() => undefined}
+            onDirectDownloadChange={() => undefined}
             onSubmit={() => undefined}
             onClose={() => undefined}
             onReload={() => undefined}
@@ -111,6 +113,55 @@ test('shows all available nonsecret S3 details, the full current key and empty r
     expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
 });
 
+test('renders the opt-in direct download switch off with the browser and up-to-ten-minute warning', () => {
+    const markup = renderForm();
+    const toggle = inputMarkup(markup, 'cloud-edit-direct-download');
+
+    expect(toggle).toContain('role="switch"');
+    expect(toggle).not.toContain('checked');
+    expect(markup).toContain('Direct download');
+    expect(markup).toContain('endpoint must be reachable from the browser');
+    expect(markup).toContain('up to 10 minutes');
+    expect(markup).toContain('anyone who has it can download the file until then');
+    expect(markup).toContain('id="cloud-edit-direct-download-hint"');
+});
+
+test('associates the direct download switch with its warning text', () => {
+    const markup = renderForm();
+    const toggle = inputMarkup(markup, 'cloud-edit-direct-download');
+    const describedBy = /aria-describedby="([^"]*)"/.exec(toggle)?.[1].split(/\s+/) ?? [];
+
+    expect(describedBy).toContain('cloud-edit-direct-download-hint');
+    expect(markup).toContain('id="cloud-edit-direct-download-hint"');
+});
+
+test('renders the direct download switch on when the connection has opted in', () => {
+    const details: CloudEditDetails = {
+        ...fullDetails,
+        s3: { ...fullDetails.s3!, direct_download: true },
+    };
+    const markup = renderForm(activeConnection, details);
+    const toggle = inputMarkup(markup, 'cloud-edit-direct-download');
+
+    expect(toggle).toContain('checked');
+    expect(toggle).toContain('role="switch"');
+    expect(markup).toContain('Direct download');
+});
+
+test('renders the direct download warning in Vietnamese', async () => {
+    await i18n.changeLanguage('vi');
+    try {
+        const markup = renderForm();
+
+        expect(markup).toContain('Tải xuống trực tiếp');
+        expect(markup).toContain('trình duyệt');
+        expect(markup).toContain('tối đa 10 phút');
+        expect(markup).toContain('id="cloud-edit-direct-download"');
+    } finally {
+        await i18n.changeLanguage('en');
+    }
+});
+
 test('temporary credentials keep the name and current key editable but omit replacement fields', () => {
     const details: CloudEditDetails = {
         ...fullDetails,
@@ -126,6 +177,8 @@ test('temporary credentials keep the name and current key editable but omit repl
     expect(markup).not.toContain('id="cloud-edit-access-key"');
     expect(markup).not.toContain('id="cloud-edit-secret-key"');
     expect(markup).toContain('id="cloud-edit-name"');
+    expect(markup).toContain('id="cloud-edit-direct-download"');
+    expect(markup).toContain('Direct download');
     expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
 });
 
@@ -149,6 +202,8 @@ test.each([
     expect(markup).not.toContain('New Access Key ID');
     expect(markup).not.toContain('Endpoint');
     expect(markup).not.toContain('acme-files');
+    expect(markup).not.toContain('Direct download');
+    expect(markup).not.toContain('id="cloud-edit-direct-download"');
     expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
 });
 
@@ -168,6 +223,8 @@ test('non-S3 providers expose only the name and never show credential or locatio
     expect(markup).not.toContain('Current Access Key ID');
     expect(markup).not.toContain('New Access Key ID');
     expect(markup).not.toContain('Endpoint');
+    expect(markup).not.toContain('Direct download');
+    expect(markup).not.toContain('id="cloud-edit-direct-download"');
 });
 
 test('a non-active connection disables rotation and explains name-only editing', () => {
@@ -192,7 +249,24 @@ test('a server rotation error blocks replacement fields but keeps name-only edit
     expect(markup).not.toContain('id="cloud-edit-access-key"');
     expect(markup).not.toContain('id="cloud-edit-secret-key"');
     expect(markup).toContain('id="cloud-edit-name"');
+    expect(markup).toContain('id="cloud-edit-direct-download"');
+    expect(markup).toContain('Direct download');
     expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
+});
+
+test('an S3 payload without s3 details never exposes or submits the direct download switch', () => {
+    const details: CloudEditDetails = {
+        id: 12,
+        display_name: 'Team bucket',
+        provider: 's3',
+        revision: 'q2r8vQ-opaque-revision',
+    };
+    const markup = renderForm(activeConnection, details);
+
+    expect(markup).toContain('id="cloud-edit-name"');
+    expect(markup).not.toContain('Direct download');
+    expect(markup).not.toContain('id="cloud-edit-direct-download"');
+    expect(markup).not.toContain('cloud-edit-direct-download-hint');
 });
 
 test('shows loading without a form or an enabled save action', () => {
@@ -257,4 +331,5 @@ test('disables save and all controls while a submit is pending', () => {
     expect(isDisabled(save)).toBe(true);
     expect(save).toContain('data-pending="true"');
     expect(isDisabled(buttonMarkup(markup, 'Cancel'))).toBe(true);
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-download'))).toBe(true);
 });

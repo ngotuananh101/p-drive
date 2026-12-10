@@ -26,6 +26,7 @@ type S3Settings struct {
 	Endpoint        string `json:"endpoint"`
 	AddressingStyle string `json:"addressing_style"`
 	SkipTLSVerify   bool   `json:"skip_tls_verify"`
+	DirectDownload  bool   `json:"direct_download"`
 }
 
 type S3Credentials struct {
@@ -236,13 +237,9 @@ func (c *S3Client) sign(req *http.Request, body []byte, now time.Time) {
 	canonicalRequest := strings.Join([]string{
 		req.Method, req.URL.EscapedPath(), req.URL.RawQuery, canonicalHeaders.String(), signedHeaders, payload,
 	}, "\n")
-	scope := date + "/" + c.settings.Region + "/s3/aws4_request"
+	scope := c.scope(timestamp)
 	toSign := "AWS4-HMAC-SHA256\n" + timestamp + "\n" + scope + "\n" + s3SHA256([]byte(canonicalRequest))
-	signingKey := s3HMAC([]byte("AWS4"+c.credentials.SecretAccessKey), date)
-	for _, component := range []string{c.settings.Region, "s3", "aws4_request"} {
-		signingKey = s3HMAC(signingKey, component)
-	}
-	signature := hex.EncodeToString(s3HMAC(signingKey, toSign))
+	signature := hex.EncodeToString(s3HMAC(c.signingKey(date), toSign))
 	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+c.credentials.AccessKeyID+"/"+scope+
 		", SignedHeaders="+signedHeaders+", Signature="+signature)
 }

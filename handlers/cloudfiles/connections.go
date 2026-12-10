@@ -77,6 +77,7 @@ func utcTimePointer(value *time.Time) *time.Time {
 type connectionUpdate struct {
 	Name             string
 	ExpectedRevision string
+	Settings         *string
 	SealedPayload    []byte
 }
 
@@ -85,18 +86,20 @@ func matchesExpectedState(current connectionRecord, update connectionUpdate) boo
 }
 
 type connectionUpdateRequest struct {
-	Name      string
-	AccessKey *string
-	SecretKey *string
-	Revision  string
+	Name           string
+	AccessKey      *string
+	SecretKey      *string
+	DirectDownload *bool
+	Revision       string
 }
 
 type connectionUpdatePlan struct {
-	Name      string
-	AccessKey string
-	SecretKey string
-	Revision  string
-	Rotate    bool
+	Name           string
+	AccessKey      string
+	SecretKey      string
+	DirectDownload *bool
+	Revision       string
+	Rotate         bool
 }
 
 type connectionFieldError string
@@ -129,6 +132,7 @@ type connectionEditS3 struct {
 	Region               string `json:"region"`
 	AccessKeyID          string `json:"access_key_id"`
 	TemporaryCredentials bool   `json:"temporary_credentials"`
+	DirectDownload       bool   `json:"direct_download"`
 }
 
 type connectionEditDetails struct {
@@ -198,6 +202,12 @@ func decodeConnectionUpdate(fields map[string]json.RawMessage) (connectionUpdate
 			if err := json.Unmarshal(fields[field], &input.SecretKey); err != nil {
 				return connectionUpdateRequest{}, connectionFieldError(field)
 			}
+		case "direct_download":
+			var value *bool
+			if err := json.Unmarshal(fields[field], &value); err != nil || value == nil {
+				return connectionUpdateRequest{}, connectionFieldError(field)
+			}
+			input.DirectDownload = value
 		case "revision":
 			if err := json.Unmarshal(fields[field], &input.Revision); err != nil {
 				return connectionUpdateRequest{}, connectionFieldError(field)
@@ -229,13 +239,13 @@ func validateConnectionUpdate(input connectionUpdateRequest) (connectionUpdatePl
 	secretMissing := strings.TrimSpace(secretKey) == ""
 	switch {
 	case accessMissing && secretMissing:
-		return connectionUpdatePlan{Name: name, Revision: revision}, nil
+		return connectionUpdatePlan{Name: name, DirectDownload: input.DirectDownload, Revision: revision}, nil
 	case accessMissing:
 		return connectionUpdatePlan{}, connectionFieldError("access_key")
 	case secretMissing:
 		return connectionUpdatePlan{}, connectionFieldError("secret_key")
 	default:
-		return connectionUpdatePlan{Name: name, AccessKey: accessKey, SecretKey: secretKey, Revision: revision, Rotate: true}, nil
+		return connectionUpdatePlan{Name: name, AccessKey: accessKey, SecretKey: secretKey, DirectDownload: input.DirectDownload, Revision: revision, Rotate: true}, nil
 	}
 }
 
@@ -255,15 +265,18 @@ func updateConnection(ctx context.Context, store connectionStore, verifierFor re
 	if plan.Revision != stored.revision() {
 		return connection{}, errConnectionConflict
 	}
-	if !plan.Rotate {
+	if !plan.Rotate && plan.DirectDownload == nil {
 		return store.Update(ctx, connectionID, userID, connectionUpdate{Name: plan.Name, ExpectedRevision: plan.Revision})
 	}
 	if stored.Provider != "s3" {
-		return connection{}, connectionFieldError("credentials")
+		if plan.Rotate {
+			return connection{}, connectionFieldError("credentials")
+		}
+		return connection{}, connectionFieldError("direct_download")
 	}
 	// Never rotate credentials while a disconnect (or any non-active state) is
-	// in progress; name-only edits remain available for those connections.
-	if stored.Status != "active" {
+	// in progress; name-only edits and the download setting remain available.
+	if plan.Rotate && stored.Status != "active" {
 		return connection{}, errConnectionInactive
 	}
 	if cipher == nil {
@@ -273,39 +286,38 @@ func updateConnection(ctx context.Context, store connectionStore, verifierFor re
 	if err != nil {
 		return connection{}, errConnectionUnreadable
 	}
-	// The edit API only accepts a permanent access-key pair; rotating a
-	// temporary session-token credential would silently discard that token.
-	if temporary || stored.ExpiresAt != nil {
-		return connection{}, connectionFieldError("credentials")
-	}
-	credentials := cloudstorage.S3Credentials{AccessKeyID: plan.AccessKey, SecretAccessKey: plan.SecretKey}
-	verifier, err := verifierFor(settings, credentials)
-	if err != nil {
-		var inputErr cloudstorage.S3InputError
-		if errors.As(err, &inputErr) {
-			return connection{}, connectionFieldError(credentialField(string(inputErr)))
+	edit := cloudstorage.S3Edit{DirectDownload: plan.DirectDownload}
+	if plan.Rotate {
+		// The edit API only accepts a permanent access-key pair; rotating a
+		// temporary session-token credential would silently discard that token.
+		if temporary || stored.ExpiresAt != nil {
+			return connection{}, connectionFieldError("credentials")
 		}
+		credentials := cloudstorage.S3Credentials{AccessKeyID: plan.AccessKey, SecretAccessKey: plan.SecretKey}
+		verifier, err := verifierFor(settings, credentials)
+		if err != nil {
+			var inputErr cloudstorage.S3InputError
+			if errors.As(err, &inputErr) {
+				return connection{}, connectionFieldError(credentialField(string(inputErr)))
+			}
+			return connection{}, errConnectionUnreadable
+		}
+		if err := verifier.Verify(ctx); err != nil {
+			return connection{}, errCredentialVerification
+		}
+		edit.Credentials = &credentials
+	}
+	settingsJSON, sealed, err := cloudstorage.EditS3Destination(cipher, connectionID, stored.Settings, stored.EncryptedPayload, edit)
+	if err != nil {
 		return connection{}, errConnectionUnreadable
 	}
-	if err := verifier.Verify(ctx); err != nil {
-		return connection{}, errCredentialVerification
-	}
-	payload, err := json.Marshal(cloudstorage.S3CredentialPayload{Settings: settings, Credentials: credentials})
-	if err != nil {
-		return connection{}, err
-	}
-	defer clear(payload)
-	sealed, err := cipher.Seal(connectionID, "s3", payload)
-	if err != nil {
-		return connection{}, err
+	update := connectionUpdate{Name: plan.Name, ExpectedRevision: plan.Revision, SealedPayload: sealed}
+	if plan.DirectDownload != nil {
+		update.Settings = &settingsJSON
 	}
 	// The store rechecks this revision under a row lock, so a write racing the
 	// provider verification still fails instead of persisting stale secrets.
-	return store.Update(ctx, connectionID, userID, connectionUpdate{
-		Name:             plan.Name,
-		ExpectedRevision: plan.Revision,
-		SealedPayload:    sealed,
-	})
+	return store.Update(ctx, connectionID, userID, update)
 }
 
 func credentialField(field string) string {
@@ -346,6 +358,7 @@ func editConnectionDetails(ctx context.Context, store connectionStore, cipher *c
 		Region:               settings.Region,
 		AccessKeyID:          accessKeyID,
 		TemporaryCredentials: temporary || stored.ExpiresAt != nil,
+		DirectDownload:       settings.DirectDownload,
 	}
 	return details, nil
 }
@@ -382,8 +395,15 @@ func (dbConnectionStore) Update(ctx context.Context, connectionID, userID int64,
 				return connection{}, errConnectionConflict
 			}
 		}
-		result, err := db.Exec(ctx, `update cloud_connections set display_name=?, updated_at=now()
-   where id=? and user_id=?`, update.Name, connectionID, userID)
+		query := `update cloud_connections set display_name=?, updated_at=now()`
+		arguments := []any{update.Name}
+		if update.Settings != nil {
+			query += `, settings=?::jsonb`
+			arguments = append(arguments, *update.Settings)
+		}
+		query += ` where id=? and user_id=?`
+		arguments = append(arguments, connectionID, userID)
+		result, err := db.Exec(ctx, query, arguments...)
 		if err != nil {
 			return connection{}, err
 		}

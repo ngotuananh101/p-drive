@@ -1,4 +1,4 @@
-import { Button, FieldError, Form, Input, Label, Modal, TextField } from '@heroui/react';
+import { Button, FieldError, Form, Input, Label, Modal, Switch, TextField } from '@heroui/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PendingButton } from './PendingButton';
@@ -10,6 +10,7 @@ export type CloudEditS3 = {
     region: string;
     access_key_id: string;
     temporary_credentials: boolean;
+    direct_download: boolean;
 };
 
 export type CloudEditDetails = {
@@ -28,6 +29,7 @@ export type CloudUpdateRequest = {
     revision: string;
     access_key?: string;
     secret_key?: string;
+    direct_download?: boolean;
 };
 
 export type CloudEditField = 'name' | 'revision' | 'access_key' | 'secret_key';
@@ -60,6 +62,7 @@ export type CloudEditSession = {
     name: string;
     accessKey: string;
     secretKey: string;
+    directDownload: boolean;
     fieldError: CloudEditField | null;
     formError: CloudEditErrorCode | null;
     rotationBlocked: 'inactive' | 'unreadable' | 'unavailable' | null;
@@ -106,20 +109,28 @@ export function parseCloudEditDetails(value: unknown): CloudEditDetails | null {
     if (provider !== 's3') return details;
     if (!isRecord(s3)) return null;
 
-    const { endpoint, bucket, region, access_key_id, temporary_credentials } = s3;
+    const { endpoint, bucket, region, access_key_id, temporary_credentials, direct_download } = s3;
     if (
         typeof endpoint !== 'string' ||
         typeof bucket !== 'string' ||
         typeof region !== 'string' ||
         typeof access_key_id !== 'string' ||
-        typeof temporary_credentials !== 'boolean'
+        typeof temporary_credentials !== 'boolean' ||
+        (direct_download !== undefined && typeof direct_download !== 'boolean')
     ) {
         return null;
     }
 
     return {
         ...details,
-        s3: { endpoint, bucket, region, access_key_id, temporary_credentials },
+        s3: {
+            endpoint,
+            bucket,
+            region,
+            access_key_id,
+            temporary_credentials,
+            direct_download: direct_download ?? false,
+        },
     };
 }
 
@@ -240,12 +251,16 @@ export function buildCloudUpdateRequest(
     name: string,
     accessKey: string,
     secretKey: string,
+    directDownload: boolean = details.s3?.direct_download ?? false,
 ): CloudUpdateRequest {
     const request: CloudUpdateRequest = { name: name.trim(), revision: details.revision };
     const trimmedAccessKey = accessKey.trim();
     if (trimmedAccessKey && secretKey.trim()) {
         request.access_key = trimmedAccessKey;
         request.secret_key = secretKey;
+    }
+    if (details.s3 && directDownload !== details.s3.direct_download) {
+        request.direct_download = directDownload;
     }
     return request;
 }
@@ -276,6 +291,7 @@ export function initialCloudEditSession(): CloudEditSession {
         name: '',
         accessKey: '',
         secretKey: '',
+        directDownload: false,
         fieldError: null,
         formError: null,
         rotationBlocked: null,
@@ -288,6 +304,7 @@ export function loadedCloudEditSession(details: CloudEditDetails): CloudEditSess
         name: details.display_name,
         accessKey: '',
         secretKey: '',
+        directDownload: details.s3?.direct_download ?? false,
         fieldError: null,
         formError: null,
         rotationBlocked: null,
@@ -387,6 +404,7 @@ export function CloudEditForm({
     onNameChange,
     onAccessKeyChange,
     onSecretKeyChange,
+    onDirectDownloadChange,
     onSubmit,
     onClose,
     onReload,
@@ -398,6 +416,7 @@ export function CloudEditForm({
     onNameChange: (value: string) => void;
     onAccessKeyChange: (value: string) => void;
     onSecretKeyChange: (value: string) => void;
+    onDirectDownloadChange: (value: boolean) => void;
     onSubmit: (event: FormEvent<HTMLFormElement>) => void;
     onClose: () => void;
     onReload: () => void;
@@ -486,6 +505,27 @@ export function CloudEditForm({
                                             </div>
                                         ))}
                                     </dl>
+                                </div>
+
+                                <div className="grid gap-2 rounded-auth border border-auth-divider p-3 text-xs">
+                                    <Switch
+                                        id="cloud-edit-direct-download"
+                                        isSelected={session.directDownload}
+                                        onChange={onDirectDownloadChange}
+                                        isDisabled={pending}
+                                        aria-describedby="cloud-edit-direct-download-hint"
+                                        className="w-full"
+                                    >
+                                        <Switch.Content className="flex w-full items-center justify-between gap-3">
+                                            <Label className="text-xs font-bold">{t('cloudEdit.directDownload')}</Label>
+                                            <Switch.Control>
+                                                <Switch.Thumb />
+                                            </Switch.Control>
+                                        </Switch.Content>
+                                    </Switch>
+                                    <p id="cloud-edit-direct-download-hint" className={noticeClass}>
+                                        {t('cloudEdit.directDownloadHint')}
+                                    </p>
                                 </div>
 
                                 <TextField value={s3.access_key_id} isReadOnly className={fieldClass}>
@@ -738,7 +778,7 @@ export function CloudConnectionEditDialog({
             return;
         }
 
-        const request = buildCloudUpdateRequest(details, name, accessKey, secretKey);
+        const request = buildCloudUpdateRequest(details, name, accessKey, secretKey, session.directDownload);
         submitting.current = true;
         setPending(true);
         setSession((current) => ({ ...current, fieldError: null, formError: null }));
@@ -811,6 +851,9 @@ export function CloudConnectionEditDialog({
                                     secretKey: value,
                                     fieldError: current.fieldError === 'secret_key' ? null : current.fieldError,
                                 }))
+                            }
+                            onDirectDownloadChange={(value) =>
+                                setSession((current) => ({ ...current, directDownload: value }))
                             }
                             onSubmit={submit}
                             onClose={close}

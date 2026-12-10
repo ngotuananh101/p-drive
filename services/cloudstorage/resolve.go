@@ -30,6 +30,43 @@ type S3CredentialPayload struct {
 	Credentials S3Credentials `json:"credentials"`
 }
 
+// S3Edit changes a stored destination without exposing credential material.
+// Nil fields keep the stored value.
+type S3Edit struct {
+	Credentials    *S3Credentials
+	DirectDownload *bool
+}
+
+// EditS3Destination applies edit to the stored destination and returns the new
+// plaintext settings and a re-sealed credential payload. Both copies of the
+// settings must stay identical for the connection to remain readable.
+func EditS3Destination(cipher *CredentialCipher, connectionID int64, settings string, encrypted []byte, edit S3Edit) (string, []byte, error) {
+	stored, err := openS3Credentials(cipher, connectionID, settings, encrypted)
+	if err != nil {
+		return "", nil, err
+	}
+	if edit.Credentials != nil {
+		stored.Credentials = *edit.Credentials
+	}
+	if edit.DirectDownload != nil {
+		stored.Settings.DirectDownload = *edit.DirectDownload
+	}
+	settingsJSON, err := json.Marshal(stored.Settings)
+	if err != nil {
+		return "", nil, err
+	}
+	payload, err := json.Marshal(stored)
+	if err != nil {
+		return "", nil, err
+	}
+	defer clear(payload)
+	sealed, err := cipher.Seal(connectionID, "s3", payload)
+	if err != nil {
+		return "", nil, err
+	}
+	return string(settingsJSON), sealed, nil
+}
+
 func ResolveS3(cipher *CredentialCipher, connectionID int64, settings string, encrypted []byte) (*S3Client, error) {
 	stored, err := openS3Credentials(cipher, connectionID, settings, encrypted)
 	if err != nil {

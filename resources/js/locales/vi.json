@@ -78,6 +78,8 @@
         "endpoint": "Điểm cuối",
         "bucket": "Bucket",
         "region": "Khu vực",
+        "directDownload": "Tải xuống trực tiếp",
+        "directDownloadHint": "Tệp tải xuống sẽ chuyển hướng đến điểm cuối lưu trữ, vì vậy điểm cuối phải truy cập được từ trình duyệt. Liên kết có hiệu lực tối đa 10 phút; bất kỳ ai có liên kết đều có thể tải tệp cho đến lúc đó.",
         "currentAccessKey": "Access Key ID hiện tại",
         "replacement": "Thay thông tin xác thực (không bắt buộc)",
         "replacementHint": "Để trống cả hai ô để giữ thông tin xác thực hiện tại.",

@@ -12,6 +12,21 @@ import (
 
 var errOperationChanged = errors.New("folder operation changed")
 
+// A queued operation pins the destination it was planned against. The download
+// preference is not part of the destination, so it is the only setting excluded
+// from the snapshot comparison; every other setting, including ones added later,
+// must still match. The row is locked before the guard and credential checks, and
+// credentials are resolved from the current row rather than the queued snapshot.
+const folderOperationAccountQuery = `select c.settings::text as settings,k.encrypted_payload,k.expires_at
+   from cloud_connections c join cloud_credentials k on c.id=k.connection_id
+   where c.id=? and c.provider='s3' and c.status='active'
+     and c.settings - 'direct_download'::text = ?::jsonb - 'direct_download'::text
+   for update of c`
+
+func folderOperationAccountArgs(connectionID int64, queuedSettings string) []any {
+	return []any{connectionID, queuedSettings}
+}
+
 // RunS3FolderOperation claims a single durable database job. A crashed job is
 // marked partial, not replayed: remote side effects may already have happened.
 func RunS3FolderOperation(ctx context.Context) (bool, error) {
@@ -39,14 +54,15 @@ func RunS3FolderOperation(ctx context.Context) (bool, error) {
 			Settings         string
 			EncryptedPayload []byte
 			ExpiresAt        *time.Time
-		}](tx, `select c.settings::text as settings,k.encrypted_payload,k.expires_at
-   from cloud_connections c join cloud_credentials k on c.id=k.connection_id where c.id=? and c.provider='s3' and c.status='active' and c.settings=?::jsonb for update of c`, op.ConnectionID, op.ConnectionSettings)
+		}](tx, folderOperationAccountQuery, folderOperationAccountArgs(op.ConnectionID, op.ConnectionSettings)...)
 		if err != nil {
 			return 0, err
 		}
 		if account.ExpiresAt != nil && !account.ExpiresAt.After(time.Now()) {
 			return 0, cloudstorage.ErrReconnect
 		}
+		// Resolve the sealed credentials against the locked current settings; the
+		// queued snapshot only guards the destination.
 		client, err := cloudstorage.ResolveS3(services.From(tx).CloudCredentials, op.ConnectionID, account.Settings, account.EncryptedPayload)
 		if err != nil {
 			return 0, err

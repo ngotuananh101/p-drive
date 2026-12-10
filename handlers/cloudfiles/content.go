@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/web"
 
@@ -81,6 +82,15 @@ func content(r *web.Request, preview bool) *web.Response {
 	if row.Status != "active" {
 		return web.Abortf(http.StatusConflict, "Cloud connection is not active")
 	}
+	if !preview {
+		redirect, direct, err := directDownload(row, services.From(r).CloudCredentials, date.Now(r))
+		if err != nil {
+			return contentFailure(err)
+		}
+		if direct {
+			return redirect
+		}
+	}
 	files, err := cloudstorage.ResolveFiles(services.From(r).CloudCredentials, row.ConnectionID, row.Provider, row.Settings, row.EncryptedPayload, row.ExpiresAt)
 	if err != nil {
 		return contentFailure(err)
@@ -105,6 +115,24 @@ func content(r *web.Request, preview bool) *web.Response {
 		res = web.Attachment(row.Name, stream).WithHeader("Content-Type", "application/octet-stream")
 	}
 	return res.WithHeader("X-Content-Type-Options", "nosniff").WithHeader("Cache-Control", "no-store")
+}
+
+// directDownload returns a presigned provider redirect only when the connection
+// opts in; direct false leaves the existing proxied download path in charge.
+func directDownload(row contentItem, cipher *cloudstorage.CredentialCipher, now time.Time) (*web.Response, bool, error) {
+	if row.Provider != "s3" {
+		return nil, false, nil
+	}
+	location, direct, err := cloudstorage.PresignDownload(cipher, row.ConnectionID, row.Settings, row.EncryptedPayload, row.ExpiresAt, cloudstorage.Ref(row.ProviderRef), row.Name, now)
+	if err != nil {
+		return nil, true, err
+	}
+	if !direct {
+		return nil, false, nil
+	}
+	return web.Redirect(location).
+		WithHeader("Cache-Control", "no-store").
+		WithHeader("Referrer-Policy", "no-referrer"), true, nil
 }
 
 func contentIDs(r *web.Request) (int64, int64, bool) {

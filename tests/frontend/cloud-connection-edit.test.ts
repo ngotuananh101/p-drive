@@ -30,7 +30,24 @@ const fullDetails: CloudEditDetails = {
         region: 'us-east-1',
         access_key_id: 'AKIAIOSFODNN7EXAMPLE',
         temporary_credentials: false,
+        direct_download: false,
     },
+};
+
+const legacyFullDetails = {
+    ...fullDetails,
+    s3: {
+        endpoint: fullDetails.s3!.endpoint,
+        bucket: fullDetails.s3!.bucket,
+        region: fullDetails.s3!.region,
+        access_key_id: fullDetails.s3!.access_key_id,
+        temporary_credentials: fullDetails.s3!.temporary_credentials,
+    },
+} as unknown as CloudEditDetails;
+
+const directDownloadDetails: CloudEditDetails = {
+    ...fullDetails,
+    s3: { ...fullDetails.s3!, direct_download: true },
 };
 
 const activeConnection: CloudConnection = {
@@ -131,6 +148,21 @@ test('parses only the allowlisted full S3 edit details', () => {
     expect(JSON.stringify(parsed)).not.toContain('session-token');
 });
 
+test('defaults a legacy S3 response without direct_download to off', () => {
+    const parsed = parseCloudEditDetails(legacyFullDetails);
+
+    expect(parsed).toEqual({
+        ...legacyFullDetails,
+        s3: { ...legacyFullDetails.s3, direct_download: false },
+    });
+    expect(parsed?.s3?.direct_download).toBe(false);
+});
+
+test('preserves an explicit direct_download true or false', () => {
+    expect(parseCloudEditDetails(directDownloadDetails)?.s3?.direct_download).toBe(true);
+    expect(parseCloudEditDetails(fullDetails)?.s3?.direct_download).toBe(false);
+});
+
 test('keeps safe basic details for detail_status and drops unavailable s3 data', () => {
     const parsed = parseCloudEditDetails({
         id: 12,
@@ -156,7 +188,7 @@ test('omits s3 for non-S3 providers even if the response includes it', () => {
         display_name: 'Google Drive',
         provider: 'google',
         revision: 'opaque',
-        s3: fullDetails.s3,
+        s3: { ...fullDetails.s3, direct_download: true },
     });
 
     expect(parsed).toEqual({ id: 3, display_name: 'Google Drive', provider: 'google', revision: 'opaque' });
@@ -184,6 +216,9 @@ test.each([
     [{ ...fullDetails, s3: undefined }],
     [{ ...fullDetails, s3: { ...fullDetails.s3, access_key_id: 42 } }],
     [{ ...fullDetails, s3: { ...fullDetails.s3, temporary_credentials: 'yes' } }],
+    [{ ...fullDetails, s3: { ...fullDetails.s3, direct_download: null } }],
+    [{ ...fullDetails, s3: { ...fullDetails.s3, direct_download: 'yes' } }],
+    [{ ...fullDetails, s3: { ...fullDetails.s3, direct_download: 1 } }],
 ])('rejects malformed edit details %#', (value) => {
     expect(parseCloudEditDetails(value)).toBeNull();
 });
@@ -230,6 +265,16 @@ test.each([
 
 test('rejects a malformed edit-detail response instead of rendering it', async () => {
     const { fetchImpl } = recordingFetch(() => jsonResponse({ connection: { ...fullDetails, s3: undefined } }));
+    await expect(loadCloudEditDetails(12, new AbortController().signal, fetchImpl)).rejects.toMatchObject({
+        code: 'request',
+    });
+});
+
+test('rejects a malformed present direct_download instead of treating it as off', async () => {
+    const { fetchImpl } = recordingFetch(() =>
+        jsonResponse({ connection: { ...fullDetails, s3: { ...fullDetails.s3, direct_download: 'yes' } } }),
+    );
+
     await expect(loadCloudEditDetails(12, new AbortController().signal, fetchImpl)).rejects.toMatchObject({
         code: 'request',
     });
@@ -309,6 +354,73 @@ test('blank replacement inputs build a name-only request', () => {
     });
 });
 
+test('omits an unchanged direct_download setting from the PATCH', () => {
+    const request = buildCloudUpdateRequest(fullDetails, 'Team bucket', '', '', false);
+
+    expect(request).toEqual({ name: 'Team bucket', revision: fullDetails.revision });
+    expect('direct_download' in request).toBe(false);
+});
+
+test('sends an explicit true direct_download change at the top level', () => {
+    expect(buildCloudUpdateRequest(fullDetails, 'Team bucket', '', '', true)).toEqual({
+        name: 'Team bucket',
+        revision: fullDetails.revision,
+        direct_download: true,
+    });
+});
+
+test('sends an explicit false direct_download change for an enabled connection', () => {
+    expect(buildCloudUpdateRequest(directDownloadDetails, 'Team bucket', '', '', false)).toEqual({
+        name: 'Team bucket',
+        revision: directDownloadDetails.revision,
+        direct_download: false,
+    });
+});
+
+test('never submits direct_download for non-S3 or missing S3 details', () => {
+    const google = { ...fullDetails, provider: 'google' as const, s3: undefined };
+    const missing = { ...fullDetails, s3: undefined };
+    const unreadable = { ...fullDetails, detail_status: 'unreadable' as const, s3: undefined };
+
+    expect(buildCloudUpdateRequest(google, 'Team bucket', '', '', true)).toEqual({
+        name: 'Team bucket',
+        revision: fullDetails.revision,
+    });
+    expect(buildCloudUpdateRequest(missing, 'Team bucket', '', '', true)).toEqual({
+        name: 'Team bucket',
+        revision: fullDetails.revision,
+    });
+    expect(buildCloudUpdateRequest(unreadable, 'Team bucket', '', '', true)).toEqual({
+        name: 'Team bucket',
+        revision: fullDetails.revision,
+    });
+});
+
+test('keeps replacement credentials in the same PATCH as a changed direct_download', () => {
+    expect(
+        buildCloudUpdateRequest(fullDetails, '  Team bucket  ', '  AKIANEWACCESSKEY0001  ', ' new-secret ', true),
+    ).toEqual({
+        name: 'Team bucket',
+        revision: fullDetails.revision,
+        access_key: 'AKIANEWACCESSKEY0001',
+        secret_key: ' new-secret ',
+        direct_download: true,
+    });
+});
+
+test('sends explicit false direct_download through the PATCH JSON body', async () => {
+    const { calls, fetchImpl } = recordingFetch(jsonResponse(summary));
+    const request = buildCloudUpdateRequest(directDownloadDetails, 'Team bucket', '', '', false);
+
+    await updateCloudConnection(12, request, 'csrf-token', fetchImpl);
+
+    expect(requestBody(calls[0].init)).toEqual({
+        name: 'Team bucket',
+        revision: directDownloadDetails.revision,
+        direct_download: false,
+    });
+});
+
 test('detects a partial replacement credential pair before submit', () => {
     expect(replacementCredentialError('', '')).toBeNull();
     expect(replacementCredentialError('   ', ' \n')).toBeNull();
@@ -365,6 +477,7 @@ test('initial session contains no details, name, revision, or credentials', () =
         name: '',
         accessKey: '',
         secretKey: '',
+        directDownload: false,
         fieldError: null,
         formError: null,
         rotationBlocked: null,
@@ -378,8 +491,16 @@ test('loading details prefills only the name and keeps replacement fields empty'
     expect(session.name).toBe('Team bucket');
     expect(session.accessKey).toBe('');
     expect(session.secretKey).toBe('');
+    expect(session.directDownload).toBe(false);
     expect(session.fieldError).toBeNull();
     expect(session.formError).toBeNull();
+});
+
+test('loads the opt-in direct_download state and defaults legacy or non-S3 details to off', () => {
+    expect(loadedCloudEditSession(directDownloadDetails).directDownload).toBe(true);
+    expect(loadedCloudEditSession(fullDetails).directDownload).toBe(false);
+    expect(loadedCloudEditSession(legacyFullDetails).directDownload).toBe(false);
+    expect(loadedCloudEditSession({ ...fullDetails, provider: 'google', s3: undefined }).directDownload).toBe(false);
 });
 
 test.each([
@@ -481,6 +602,30 @@ test('clears the in-memory edit session on close, success and conflict', () => {
     expect(component.slice(conflictStart, conflictEnd)).toContain('setSession(initialCloudEditSession())');
 });
 
+test('changing direct download only updates that setting and preserves credential inputs', () => {
+    const start = component.indexOf('onDirectDownloadChange={(value)');
+    expect(start).toBeGreaterThan(-1);
+    const end = component.indexOf('onSubmit={submit}', start);
+    expect(end).toBeGreaterThan(start);
+    const handler = component.slice(start, end);
+
+    expect(handler).toContain('directDownload: value');
+    expect(handler).not.toContain('accessKey');
+    expect(handler).not.toContain('secretKey');
+    expect(handler).not.toContain('fieldError');
+});
+
+test('credential blocking clears only replacement secrets and keeps direct download editable', () => {
+    const start = component.indexOf("failure.code === 'inactive'");
+    expect(start).toBeGreaterThan(-1);
+    const end = component.indexOf('if (failure.field)', start);
+    const blocking = component.slice(start, end);
+
+    expect(blocking).toContain('accessKey: ');
+    expect(blocking).toContain('secretKey: ');
+    expect(blocking).not.toContain('directDownload');
+});
+
 test('keeps edit credentials, revisions and secrets out of storage, history and logs', () => {
     for (const token of [
         'localStorage',
@@ -501,13 +646,38 @@ test('declares the exact shared contract fields', () => {
     for (const token of [
         'export type CloudEditS3',
         'temporary_credentials: boolean',
+        'direct_download: boolean',
         'export type CloudEditDetails',
         "detail_status?: 'unreadable' | 'unavailable'",
         'export type CloudUpdateRequest',
         'revision: string',
         'access_key?: string',
         'secret_key?: string',
+        'direct_download?: boolean',
+        'directDownload: boolean',
     ]) {
         expect(component).toContain(token);
+    }
+});
+
+type CloudEditLocale = {
+    cloudEdit: { directDownload: string; directDownloadHint: string };
+};
+
+const cloudEditLocales = (['en', 'vi'] as const).map((language) => ({
+    language,
+    messages: JSON.parse(
+        readFileSync(new URL(`../../resources/js/locales/${language}.json`, import.meta.url), 'utf8'),
+    ) as CloudEditLocale,
+}));
+
+test('ships localized direct-download copy with the browser and up-to-ten-minute warning in both locales', () => {
+    for (const { language, messages } of cloudEditLocales) {
+        const copy = messages.cloudEdit;
+        const lifetime = language === 'en' ? /up to 10 minutes/i : /tối đa 10 phút/i;
+        expect(copy.directDownload, language).toBeTruthy();
+        expect(copy.directDownloadHint, language).toMatch(/browser|trình duyệt/i);
+        expect(copy.directDownloadHint, language).toMatch(lifetime);
+        expect(copy.directDownloadHint, language).toMatch(/valid|hiệu lực/i);
     }
 });
