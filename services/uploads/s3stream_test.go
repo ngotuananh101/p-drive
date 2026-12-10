@@ -1235,3 +1235,163 @@ func TestS3StreamTransportStopsPartReaderAfterEarlyResponse(t *testing.T) {
 	}
 	fixture.assertNoCleanup()
 }
+
+func TestS3StreamTransportKeepsDefinitiveProviderResultsOverCancellation(t *testing.T) {
+	t.Run("begin rejection", func(t *testing.T) {
+		fixture := newStreamFixture(t, streamTestSize)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.beginFn = func(context.Context, string, string, map[string]string) (string, error) {
+			fixture.events = append(fixture.events, "begin")
+			cancel()
+			return "", cloudstorage.ErrMultipartRejected
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(streamTestSize))
+		if !errors.Is(err, cloudstorage.ErrMultipartRejected) {
+			t.Fatalf("Write() error = %v, want the definitive provider rejection", err)
+		}
+		if errors.Is(err, ErrAmbiguousOutcome) {
+			t.Fatalf("definitive begin rejection was reported as ambiguous: %v", err)
+		}
+		if fixture.client.uploadPartCalls != 0 || fixture.client.listCalls != 0 || fixture.client.completeCalls != 0 || fixture.client.headCalls != 0 {
+			t.Fatal("provider work continued after a definitive begin rejection")
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("begin unsupported conditional", func(t *testing.T) {
+		fixture := newStreamFixture(t, streamTestSize)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.beginFn = func(context.Context, string, string, map[string]string) (string, error) {
+			fixture.events = append(fixture.events, "begin")
+			cancel()
+			return "", cloudstorage.ErrConditionalUnsupported
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(streamTestSize))
+		if !errors.Is(err, ErrConditionalWriteUnsupported) {
+			t.Fatalf("Write() error = %v, want the definitive unsupported-conditional error", err)
+		}
+		if errors.Is(err, ErrAmbiguousOutcome) {
+			t.Fatalf("definitive unsupported-conditional result was reported as ambiguous: %v", err)
+		}
+		if fixture.client.uploadPartCalls != 0 || fixture.client.listCalls != 0 || fixture.client.completeCalls != 0 || fixture.client.headCalls != 0 {
+			t.Fatal("provider work continued after a definitive begin result")
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("part conflict with context cause", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.uploadPartFn = func(ctx context.Context, key, uploadID string, number int, contentLength int64, body io.Reader, now time.Time) (cloudstorage.S3MultipartPart, error) {
+			fixture.events = append(fixture.events, "part")
+			if _, err := fixture.consumePart(body); err != nil {
+				return cloudstorage.S3MultipartPart{}, err
+			}
+			cancel()
+			return cloudstorage.S3MultipartPart{}, errors.Join(cloudstorage.ErrConflict, context.Canceled)
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(64))
+		if !errors.Is(err, ErrDestinationConflict) {
+			t.Fatalf("Write() error = %v, want the definitive conflict", err)
+		}
+		if errors.Is(err, ErrAmbiguousOutcome) {
+			t.Fatalf("definitive part conflict was reported as ambiguous: %v", err)
+		}
+		if fixture.client.listCalls != 0 || fixture.client.completeCalls != 0 || fixture.client.headCalls != 0 {
+			t.Fatal("provider completion continued after a definitive part conflict")
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("empty write unsupported conditional", func(t *testing.T) {
+		fixture := newStreamFixture(t, 0)
+		fixture.forbidMultipartCalls()
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.putEmptyFn = func(context.Context, string, string, map[string]string) error {
+			fixture.events = append(fixture.events, "empty")
+			cancel()
+			return errors.Join(cloudstorage.ErrConditionalUnsupported, context.Canceled)
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(0))
+		if !errors.Is(err, ErrConditionalWriteUnsupported) {
+			t.Fatalf("Write() error = %v, want the definitive unsupported-conditional error", err)
+		}
+		if errors.Is(err, ErrAmbiguousOutcome) {
+			t.Fatalf("definitive empty-write result was reported as ambiguous: %v", err)
+		}
+		if fixture.client.headCalls != 0 || fixture.client.putEmptyCalls != 1 {
+			t.Fatalf("head/empty calls = %d/%d, want 0/1 (no readback and no retry)", fixture.client.headCalls, fixture.client.putEmptyCalls)
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("completion rejection with context cause", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.completeFn = func(context.Context, string, string, []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
+			fixture.events = append(fixture.events, "complete")
+			cancel()
+			return cloudstorage.S3MultipartResult{}, errors.Join(cloudstorage.ErrMultipartRejected, context.Canceled)
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(64))
+		if !errors.Is(err, ErrCompletionRejected) {
+			t.Fatalf("Write() error = %v, want the definitive completion rejection", err)
+		}
+		if errors.Is(err, ErrAmbiguousOutcome) {
+			t.Fatalf("definitive completion rejection was reported as ambiguous: %v", err)
+		}
+		if fixture.client.completeCalls != 1 || fixture.client.headCalls != 0 {
+			t.Fatalf("complete/head calls = %d/%d, want 1/0 (no readback and no retry)", fixture.client.completeCalls, fixture.client.headCalls)
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("completion conflict", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.completeFn = func(context.Context, string, string, []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
+			fixture.events = append(fixture.events, "complete")
+			cancel()
+			return cloudstorage.S3MultipartResult{}, cloudstorage.ErrConflict
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(64))
+		if !errors.Is(err, ErrDestinationConflict) {
+			t.Fatalf("Write() error = %v, want the definitive conflict", err)
+		}
+		if errors.Is(err, ErrAmbiguousOutcome) {
+			t.Fatalf("definitive completion conflict was reported as ambiguous: %v", err)
+		}
+		if fixture.client.completeCalls != 1 || fixture.client.headCalls != 0 {
+			t.Fatalf("complete/head calls = %d/%d, want 1/0", fixture.client.completeCalls, fixture.client.headCalls)
+		}
+		fixture.assertNoCleanup()
+	})
+
+	t.Run("completion unsupported conditional", func(t *testing.T) {
+		fixture := newStreamFixture(t, 64)
+		ctx, cancel := context.WithCancel(t.Context())
+		fixture.client.completeFn = func(context.Context, string, string, []cloudstorage.S3MultipartPart) (cloudstorage.S3MultipartResult, error) {
+			fixture.events = append(fixture.events, "complete")
+			cancel()
+			return cloudstorage.S3MultipartResult{}, cloudstorage.ErrConditionalUnsupported
+		}
+
+		_, err := fixture.transport.Write(ctx, fixture.reservation, newStreamBody(64))
+		if !errors.Is(err, ErrConditionalWriteUnsupported) {
+			t.Fatalf("Write() error = %v, want the definitive unsupported-conditional error", err)
+		}
+		if errors.Is(err, ErrAmbiguousOutcome) {
+			t.Fatalf("definitive completion result was reported as ambiguous: %v", err)
+		}
+		if fixture.client.completeCalls != 1 || fixture.client.headCalls != 0 {
+			t.Fatalf("complete/head calls = %d/%d, want 1/0", fixture.client.completeCalls, fixture.client.headCalls)
+		}
+		fixture.assertNoCleanup()
+	})
+}

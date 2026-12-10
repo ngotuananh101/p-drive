@@ -239,6 +239,8 @@ func (t *S3StreamTransport) resolveWrite(ctx context.Context, reservation Reserv
 		return ObjectMetadata{}, errors.Join(ErrConditionalWriteUnsupported, writeErr)
 	case errors.Is(writeErr, cloudstorage.ErrConflict):
 		return ObjectMetadata{}, fmt.Errorf("%w: conditional write lost the no-clobber check", ErrDestinationConflict)
+	case errors.Is(writeErr, cloudstorage.ErrMultipartRejected):
+		return ObjectMetadata{}, errors.Join(ErrCompletionRejected, writeErr)
 	case errors.Is(writeErr, cloudstorage.ErrMultipartAmbiguous) || providerContextCause(ctx, writeErr) != nil:
 		// The visible write may already have been applied. Never re-send it;
 		// HEAD can reconcile the outcome unless the call context is canceled.
@@ -289,9 +291,21 @@ func providerContextCause(ctx context.Context, err error) error {
 	return nil
 }
 
+// definitiveWriteOutcome reports provider answers that settle the write even
+// when the call context was canceled afterwards. Ambiguity must not mask them.
+func definitiveWriteOutcome(err error) bool {
+	return errors.Is(err, cloudstorage.ErrConditionalUnsupported) ||
+		errors.Is(err, cloudstorage.ErrConflict) ||
+		errors.Is(err, cloudstorage.ErrMultipartRejected)
+}
+
 // translateSideEffect keeps an interrupted side-effecting provider call
-// ambiguous; a definitive provider answer is still preserved by translate.
+// ambiguous, but a definitive provider answer takes precedence over the context
+// state: the provider's response settles the outcome.
 func (t *S3StreamTransport) translateSideEffect(ctx context.Context, err error) error {
+	if definitiveWriteOutcome(err) {
+		return t.translate(err)
+	}
 	if cause := providerContextCause(ctx, err); cause != nil {
 		return errors.Join(ErrAmbiguousOutcome, cause)
 	}
