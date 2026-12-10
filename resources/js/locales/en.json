@@ -113,8 +113,8 @@
         "oauthNoteSettings": "Only the connection name and upload limit can be changed for this provider.",
         "temporaryCredentialsSettings": "This connection uses temporary credentials. Credentials cannot be replaced here; you can still update the name, direct download, and upload settings.",
         "inactiveSettings": "This connection is not active. Credentials cannot be replaced now; you can still update the name, direct download, and upload settings.",
-        "credentialsUnreadableSettings": "Stored credentials cannot be read. Credentials cannot be replaced here; you can still update the connection name and direct download.",
-        "credentialsUnavailableSettings": "Credential encryption is unavailable. Credentials cannot be replaced here; you can still update the connection name and direct download."
+        "credentialsUnreadableSettings": "Stored credentials cannot be read. Credentials cannot be replaced here; you can still update the connection name.",
+        "credentialsUnavailableSettings": "Credential encryption is unavailable. Credentials cannot be replaced here; you can still update the connection name."
     },
     "common": {
         "signIn": "Sign in",

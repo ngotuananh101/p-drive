@@ -113,8 +113,8 @@
         "oauthNoteSettings": "Chỉ có thể đổi tên kết nối và giới hạn tải lên cho nhà cung cấp này.",
         "temporaryCredentialsSettings": "Kết nối này dùng thông tin xác thực tạm thời. Không thể thay thông tin xác thực tại đây; bạn vẫn có thể đổi tên, tải xuống trực tiếp và cài đặt tải lên.",
         "inactiveSettings": "Kết nối này chưa hoạt động. Không thể thay thông tin xác thực lúc này; bạn vẫn có thể đổi tên, tải xuống trực tiếp và cài đặt tải lên.",
-        "credentialsUnreadableSettings": "Không thể đọc thông tin xác thực đã lưu. Không thể thay thông tin xác thực tại đây; bạn vẫn có thể đổi tên kết nối và tải xuống trực tiếp.",
-        "credentialsUnavailableSettings": "Mã hóa thông tin xác thực không khả dụng. Không thể thay thông tin xác thực tại đây; bạn vẫn có thể đổi tên kết nối và tải xuống trực tiếp."
+        "credentialsUnreadableSettings": "Không thể đọc thông tin xác thực đã lưu. Không thể thay thông tin xác thực tại đây; bạn vẫn có thể đổi tên kết nối.",
+        "credentialsUnavailableSettings": "Mã hóa thông tin xác thực không khả dụng. Không thể thay thông tin xác thực tại đây; bạn vẫn có thể đổi tên kết nối."
     },
     "common": {
         "signIn": "Đăng nhập",

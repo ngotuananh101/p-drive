@@ -312,13 +312,14 @@ export function buildCloudUpdateRequest(
         request.access_key = trimmedAccessKey;
         request.secret_key = secretKey;
     }
-    if (details.s3 && directDownload !== details.s3.direct_download) {
+    const settingsBlocked = uploadSettingsBlocked || cloudEditUploadSettingsBlocked(details);
+    // All three S3 settings are rejected while details/credentials are
+    // unreadable or encryption is unavailable.
+    if (!settingsBlocked && details.s3 && directDownload !== details.s3.direct_download) {
         request.direct_download = directDownload;
     }
-    const settingsBlocked = uploadSettingsBlocked || cloudEditUploadSettingsBlocked(details);
     // max_upload_bytes is top-level and provider-agnostic; direct_upload is an
     // S3-only setting nested in the read payload but top-level on the PATCH.
-    // Neither may be sent while an S3 connection's credentials are unreadable.
     if (!settingsBlocked && maxUploadBytes !== (details.max_upload_bytes ?? 0)) {
         request.max_upload_bytes = maxUploadBytes;
     }
@@ -378,9 +379,10 @@ export function loadedCloudEditSession(details: CloudEditDetails): CloudEditSess
     };
 }
 
-export function resetBlockedUploadSettings(session: CloudEditSession): CloudEditSession {
+export function resetBlockedUploadSettings(session: CloudEditSession, resetDirectDownload = false): CloudEditSession {
     return {
         ...session,
+        directDownload: resetDirectDownload ? (session.details?.s3?.direct_download ?? false) : session.directDownload,
         maxUploadBytes: String(session.details?.max_upload_bytes ?? 0),
         directUpload: session.details?.s3?.direct_upload ?? false,
     };
@@ -670,7 +672,7 @@ export function CloudEditForm({
                                         id="cloud-edit-direct-download"
                                         isSelected={session.directDownload}
                                         onChange={onDirectDownloadChange}
-                                        isDisabled={locked}
+                                        isDisabled={settingsLocked}
                                         aria-describedby="cloud-edit-direct-download-hint"
                                         className="w-full"
                                     >
@@ -941,7 +943,9 @@ export function CloudConnectionEditDialog({
                     formError: null,
                     rotationBlocked: blocked,
                 };
-                return blocked === 'unreadable' || blocked === 'unavailable' ? resetBlockedUploadSettings(next) : next;
+                return blocked === 'unreadable' || blocked === 'unavailable'
+                    ? resetBlockedUploadSettings(next, uploadSettingsEnabled)
+                    : next;
             });
             return;
         }
@@ -996,7 +1000,7 @@ export function CloudConnectionEditDialog({
             session.directDownload,
             maxUploadBytes,
             session.directUpload,
-            cloudEditUploadSettingsBlocked(details, session.rotationBlocked),
+            uploadSettingsEnabled && cloudEditUploadSettingsBlocked(details, session.rotationBlocked),
         );
         submitting.current = true;
         setPending(true);

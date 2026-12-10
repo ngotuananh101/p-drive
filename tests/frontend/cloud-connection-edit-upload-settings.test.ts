@@ -373,7 +373,11 @@ test('routes mid-edit credential failures through the blocked upload reset', () 
     const blocking = componentSource.slice(start, end);
 
     expect(blocking).toContain('resetBlockedUploadSettings');
-    expect(componentSource).toContain('cloudEditUploadSettingsBlocked(details, session.rotationBlocked)');
+
+    const submitStart = componentSource.indexOf('const request = buildCloudUpdateRequest(');
+    const submitEnd = componentSource.indexOf('submitting.current = true', submitStart);
+    const submit = componentSource.slice(submitStart, submitEnd);
+    expect(submit).toMatch(/uploadSettingsEnabled\s*&&\s*cloudEditUploadSettingsBlocked/);
 });
 
 test('the settings slice never calls CORS or upload endpoints', () => {
@@ -437,7 +441,8 @@ test('ships translated upload-limit and direct-upload hints in both locales', ()
             expect(capability, language).toMatch(/direct download|tải xuống trực tiếp/i);
         }
         for (const credential of [copy.credentialsUnreadableSettings, copy.credentialsUnavailableSettings]) {
-            expect(credential, language).toMatch(/direct download|tải xuống trực tiếp/i);
+            expect(credential, language).toMatch(/connection name|tên kết nối/i);
+            expect(credential, language).not.toMatch(/direct download|tải xuống trực tiếp/i);
             expect(credential, language).not.toMatch(/upload settings|cài đặt tải lên/i);
         }
     }
@@ -460,12 +465,20 @@ test('blocks upload settings only for S3 when details or credentials are unreada
 });
 
 test('resets changed upload drafts when S3 credentials become unreadable', () => {
-    const changed = { ...loadedCloudEditSession(s3Details), maxUploadBytes: '0', directUpload: false };
+    const changed = {
+        ...loadedCloudEditSession(s3Details),
+        directDownload: true,
+        maxUploadBytes: '0',
+        directUpload: false,
+    };
 
-    expect(resetBlockedUploadSettings(changed)).toMatchObject({
+    expect(resetBlockedUploadSettings(changed, true)).toMatchObject({
+        directDownload: false,
         maxUploadBytes: '1048576',
         directUpload: true,
     });
+    // Gate-off keeps its existing draft behavior.
+    expect(resetBlockedUploadSettings(changed)).toMatchObject({ directDownload: true });
 });
 
 test('never sends upload settings when S3 details are unreadable or unavailable', () => {
@@ -486,12 +499,19 @@ test('never sends upload settings after the session records unreadable S3 creden
     });
 });
 
-test('a blocked settings PATCH still carries name, credentials and direct_download', () => {
+test('a blocked settings PATCH omits all S3 settings but keeps name and credentials', () => {
     expect(buildCloudUpdateRequest(s3Details, '  Renamed  ', ' AKIA2 ', 'secret2', true, 0, false, true)).toEqual({
         name: 'Renamed',
         revision: s3Details.revision,
         access_key: 'AKIA2',
         secret_key: 'secret2',
+    });
+});
+
+test('a gate-off rotation failure still sends direct_download', () => {
+    expect(buildCloudUpdateRequest(s3Details, 'Team bucket', '', '', true, 1048576, true, false)).toEqual({
+        name: 'Team bucket',
+        revision: s3Details.revision,
         direct_download: true,
     });
 });

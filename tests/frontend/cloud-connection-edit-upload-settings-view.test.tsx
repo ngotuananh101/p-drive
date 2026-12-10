@@ -308,19 +308,23 @@ test.each(['unreadable', 'unavailable'] as const)(
     'makes a mid-edit %s save failure visible and disables both upload controls',
     (rotationBlocked) => {
         const session: CloudEditSession = {
-            ...resetBlockedUploadSettings({
-                ...loadedCloudEditSession(s3Details),
-                maxUploadBytes: '0',
-                directUpload: false,
-            }),
+            ...resetBlockedUploadSettings(
+                {
+                    ...loadedCloudEditSession(s3Details),
+                    directDownload: true,
+                    maxUploadBytes: '0',
+                    directUpload: false,
+                },
+                true,
+            ),
             rotationBlocked,
         };
         const markup = renderForm({ session });
 
         expect(markup).toContain(
             rotationBlocked === 'unreadable'
-                ? 'Stored credentials cannot be read. Credentials cannot be replaced here; you can still update the connection name and direct download.'
-                : 'Credential encryption is unavailable. Credentials cannot be replaced here; you can still update the connection name and direct download.',
+                ? 'Stored credentials cannot be read. Credentials cannot be replaced here; you can still update the connection name.'
+                : 'Credential encryption is unavailable. Credentials cannot be replaced here; you can still update the connection name.',
         );
         expect(markup).toContain(
             rotationBlocked === 'unreadable'
@@ -328,17 +332,36 @@ test.each(['unreadable', 'unavailable'] as const)(
                 : 'Credential encryption is unavailable on this server. Upload settings cannot be changed; you can still update the connection name.',
         );
         expect(markup).not.toContain('you can still update the name.');
+        expect(markup).not.toContain('connection name and direct download');
         expect((markup.match(/role="alert"/g) ?? []).length).toBeGreaterThanOrEqual(2);
         expect(inputMarkup(markup, 'cloud-edit-max-upload-bytes')).toContain('value="1048576"');
         expect(inputMarkup(markup, 'cloud-edit-direct-upload')).toContain('checked');
         expect(isDisabled(inputMarkup(markup, 'cloud-edit-max-upload-bytes'))).toBe(true);
         expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-upload'))).toBe(true);
         expect(markup).toContain('id="cloud-edit-direct-download"');
-        expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-download'))).toBe(false);
+        expect(inputMarkup(markup, 'cloud-edit-direct-download')).not.toContain('checked');
+        expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-download'))).toBe(true);
         expect(markup).toContain('Downloads redirect to the storage endpoint');
         expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
     },
 );
+
+test('keeps direct download editable after a gate-off rotation failure', () => {
+    const session: CloudEditSession = {
+        ...loadedCloudEditSession(s3Details),
+        directDownload: true,
+        rotationBlocked: 'unreadable',
+    };
+    const markup = renderForm({ session, uploadSettingsEnabled: false });
+
+    expect(markup).toContain(
+        'Stored credentials cannot be read. Credentials cannot be replaced here; you can still update the name.',
+    );
+    expect(markup).not.toContain('Upload settings cannot be changed');
+    expect(markup).not.toContain('id="cloud-edit-max-upload-bytes"');
+    expect(inputMarkup(markup, 'cloud-edit-direct-download')).toContain('checked');
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-download'))).toBe(false);
+});
 
 test('gate-on temporary credentials name the settings that remain editable', () => {
     const details: CloudEditDetails = {
