@@ -86,7 +86,16 @@ const errorKeys = {
     upload_failed: 'upload.error.failed',
 } as const satisfies Record<UploadErrorCode, string>;
 
-type UploadStatusKey = (typeof statusKeys)[UploadControllerState['phase']];
+const terminalCancelStatusKeys = {
+    completed: 'upload.status.completed',
+    aborted: 'upload.status.cancelled',
+    expired: 'upload.status.expired',
+} as const;
+
+type TerminalCancel = keyof typeof terminalCancelStatusKeys | 'failed';
+type UploadStatusKey =
+    | (typeof statusKeys)[UploadControllerState['phase']]
+    | (typeof terminalCancelStatusKeys)[keyof typeof terminalCancelStatusKeys];
 type UploadErrorKey = (typeof errorKeys)[UploadErrorCode];
 
 export function uploadDialogErrorMessage(code: UploadErrorCode): UploadErrorKey {
@@ -103,6 +112,8 @@ export type UploadDialogView = {
     canReconcile: boolean;
     canRetryReserve: boolean;
     errorKey: UploadErrorKey | null;
+    terminalCancel: TerminalCancel | null;
+    showRetainedHint: boolean;
     reservationName: string | null;
     partCount: number | null;
     completedName: string | null;
@@ -121,9 +132,23 @@ export function uploadDialogView(state: UploadControllerState, actions: UploadAc
     const outcome = state.outcome;
     const failure = outcome?.kind === 'failed' || outcome?.kind === 'ambiguous' ? outcome : null;
     const busy = state.phase === 'reserving' || state.phase === 'uploading' || state.phase === 'finalizing';
+    const terminalCancel: TerminalCancel | null =
+        failure?.kind === 'failed' && failure.error.phase === 'cancel'
+            ? failure.error.code === 'completed'
+                ? 'completed'
+                : failure.error.code === 'aborted'
+                  ? 'aborted'
+                  : failure.error.code === 'expired'
+                    ? 'expired'
+                    : 'failed'
+            : null;
+    let statusKey: UploadStatusKey = statusKeys[state.phase];
+    if (terminalCancel === 'completed') statusKey = terminalCancelStatusKeys.completed;
+    else if (terminalCancel === 'aborted') statusKey = terminalCancelStatusKeys.aborted;
+    else if (terminalCancel === 'expired') statusKey = terminalCancelStatusKeys.expired;
 
     return {
-        statusKey: statusKeys[state.phase],
+        statusKey,
         progressStep: progressSteps[state.phase],
         busy,
         // The process is retained by Home, so the UI can always be dismissed; that
@@ -133,7 +158,11 @@ export function uploadDialogView(state: UploadControllerState, actions: UploadAc
         canCancel: actions.cancel,
         canReconcile: actions.reconcile,
         canRetryReserve: actions.retryReserve,
-        errorKey: failure ? uploadDialogErrorMessage(failure.error.code) : null,
+        // A terminal cancel has its own truthful copy, not the generic upload
+        // failure/error text (a 409 completed cancel is not a failed upload).
+        errorKey: failure && terminalCancel === null ? uploadDialogErrorMessage(failure.error.code) : null,
+        terminalCancel,
+        showRetainedHint: terminalCancel === null && state.phase !== 'cancelled',
         reservationName: reservation?.name ?? null,
         partCount: reservation?.partCount ?? null,
         completedName: outcome?.kind === 'completed' ? outcome.item.name : null,
@@ -299,7 +328,7 @@ function ActiveUploadDialog({ session, theme, onClose }: Omit<UploadDialogProps,
                             <Modal.Body className="grid w-full gap-3 text-xs">
                                 <p className="text-auth-muted">{t('upload.hint')}</p>
                                 <p className="text-auth-muted">{t('upload.pinned')}</p>
-                                <p className="text-auth-muted">{t('upload.retained')}</p>
+                                {view.showRetainedHint && <p className="text-auth-muted">{t('upload.retained')}</p>}
                                 <div role="status" className="grid gap-1.5">
                                     <p className="font-bold">{t(view.statusKey)}</p>
                                     {view.busy && (
@@ -322,9 +351,12 @@ function ActiveUploadDialog({ session, theme, onClose }: Omit<UploadDialogProps,
                                 {view.alreadyCompleted && <p className="font-bold">{t('upload.alreadyCompleted')}</p>}
                                 {view.completedName !== null && <p>{t('upload.completedHint')}</p>}
                                 {state.phase === 'cancelled' && <p>{t('upload.cancelledHint')}</p>}
-                                {state.phase === 'failed' && <p>{t('upload.failedHint')}</p>}
-                                {state.outcome?.kind === 'failed' && state.outcome.error.phase === 'cancel' && (
-                                    <p>{t('upload.cancelFailedHint')}</p>
+                                {view.terminalCancel === 'completed' && <p>{t('upload.cancelCompletedHint')}</p>}
+                                {view.terminalCancel === 'aborted' && <p>{t('upload.cancelAbortedHint')}</p>}
+                                {view.terminalCancel === 'expired' && <p>{t('upload.cancelExpiredHint')}</p>}
+                                {view.terminalCancel === 'failed' && <p>{t('upload.cancelFailedHint')}</p>}
+                                {state.phase === 'failed' && view.terminalCancel === null && (
+                                    <p>{t('upload.failedHint')}</p>
                                 )}
                                 {view.errorKey !== null && (
                                     <p role="alert" className="text-danger">

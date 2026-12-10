@@ -383,7 +383,10 @@
         "alreadyCompleted": "Tệp này đã được tải lên trước đó. pDrive không tải lên lại.",
         "completedHint": "Tệp đã được xác minh và lập chỉ mục. Thư mục đích sẽ tự làm mới khi đang mở.",
         "cancelledHint": "Quá trình tải lên đã bị hủy. pDrive không xóa dữ liệu nhà cung cấp đã được ghi.",
-        "cancelFailedHint": "pDrive không thể hủy lần tải lên này và sẽ không thử lại yêu cầu. Hãy tải lại trang nếu bạn cần bỏ lần tải lên này; chỗ đặt trước sẽ tự hết hạn.",
+        "cancelFailedHint": "pDrive không thể hủy lần tải lên này và sẽ không thử lại yêu cầu. Chỗ đặt trước sẽ tự hết hạn.",
+        "cancelCompletedHint": "Lần tải lên đã hoàn tất trước khi hủy. Thư mục đích sẽ tự làm mới khi đang mở.",
+        "cancelAbortedHint": "Lần tải lên đã bị dừng trước đó. pDrive không xóa dữ liệu nhà cung cấp.",
+        "cancelExpiredHint": "Chỗ đặt trước đã hết hạn trước khi hủy. pDrive không tự động thử lại.",
         "failedHint": "Quá trình tải lên chưa hoàn tất. pDrive không tự động thử lại; bắt đầu tệp mới sẽ là một lần tải lên mới.",
         "ambiguousHint": "Chưa xác định được kết quả. Hãy kiểm tra kết quả trước khi làm gì khác; pDrive không tự động thử lại.",
         "status": {
@@ -394,6 +397,7 @@
             "completed": "Tải lên hoàn tất.",
             "cancelled": "Đã hủy tải lên.",
             "failed": "Tải lên thất bại.",
+            "expired": "Chỗ đặt trước đã hết hạn.",
             "ambiguous": "Chưa xác định kết quả tải lên."
         },
         "error": {

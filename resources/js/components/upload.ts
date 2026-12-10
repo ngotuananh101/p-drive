@@ -211,7 +211,9 @@ const knownCodes = new Set<UploadErrorCode>([
 ]);
 
 type NormalizedInput = {
-    file: File;
+    // Nulled once the attempt can no longer write a body (terminal or no-write
+    // failure). Pinned unresolved attempts keep their reservation/key metadata.
+    file: File | null;
     name: string;
     contentType: string;
     parentId: number | null;
@@ -587,7 +589,6 @@ export class UploadController {
         const last = this.state.outcome;
         const reservation = attempt?.reservation ?? null;
         const cancelable =
-            !busy &&
             this.cancelTask === null &&
             this.state.phase !== 'cancelled' &&
             this.state.phase !== 'completed' &&
@@ -787,6 +788,7 @@ export class UploadController {
             const outcome: UploadOutcome = { kind: 'cancelled' };
             this.setState({ phase: 'cancelled', reservation, outcome });
             this.releaseAttempt(attempt);
+            this.releaseFile(attempt);
 
             return outcome;
         } catch (error) {
@@ -799,6 +801,7 @@ export class UploadController {
                 reservation: attempt.reservation,
                 outcome: failure,
             });
+            this.releaseFile(attempt);
             if (
                 failure.kind === 'failed' &&
                 failure.error.phase === 'cancel' &&
@@ -832,6 +835,7 @@ export class UploadController {
                 alreadyCompleted: completion.alreadyCompleted,
             };
             this.setState({ phase: 'completed', reservation, outcome });
+            this.releaseFile(attempt);
         } catch (error) {
             if (this.generation === epoch) this.settleFailure(attempt, error);
         }
@@ -887,7 +891,9 @@ export class UploadController {
 
             const start = (partNumber - 1) * partSize;
             const end = Math.min(start + partSize, reservation.sizeBytes);
-            const body = attempt.input.file.slice(start, end);
+            const file = attempt.input.file;
+            if (!file) throw new UploadProtocolError('invalid_state', 'part');
+            const body = file.slice(start, end);
             if (body.size !== end - start) {
                 throw new UploadProtocolError('invalid_file', 'part');
             }
@@ -951,12 +957,14 @@ export class UploadController {
 
     private async runProxy(attempt: Attempt, reservation: UploadReservation, epoch: number) {
         if (this.clock() >= reservation.expiresAtMs) throw new UploadProtocolError('expired', 'content');
+        const file = attempt.input.file;
+        if (!file) throw new UploadProtocolError('invalid_state', 'content');
         attempt.completionAttempted = true;
         const response = await this.apiRequest(
             this.path(reservation, '/content'),
             {
                 method: 'POST',
-                body: attempt.input.file,
+                body: file,
                 contentType: 'application/octet-stream',
             },
             'content',
@@ -1084,6 +1092,16 @@ export class UploadController {
         if (this.attempt === attempt) attempt.resolved = true;
     }
 
+    /**
+     * Drops the browser File once this attempt can no longer write a body while
+     * keeping the attempt, reservation, and idempotency key for explicit cancel,
+     * reconcile, or a later truthful start. A retryable ambiguous reserve keeps
+     * its file because retryReserve will upload it.
+     */
+    private releaseFile(attempt: Attempt) {
+        attempt.input.file = null;
+    }
+
     private unresolvedAttempt(): boolean {
         if (!this.attempt || this.attempt.resolved) return false;
         if (this.state.phase === 'ambiguous') return true;
@@ -1100,6 +1118,9 @@ export class UploadController {
             reservation: attempt.reservation,
             outcome: failure,
         });
+        const retryableReserve =
+            failure.kind === 'ambiguous' && failure.canRetryReserve && attempt.reservation === null;
+        if (!retryableReserve) this.releaseFile(attempt);
     }
 
     private failure(error: unknown): Extract<UploadOutcome, { kind: 'failed' | 'ambiguous' }> {

@@ -229,6 +229,8 @@ test('reports a reservation attempt as busy but still dismissable', () => {
     expect(view.canReconcile).toBe(false);
     expect(view.canRetryReserve).toBe(false);
     expect(view.errorKey).toBeNull();
+    expect(view.terminalCancel).toBeNull();
+    expect(view.showRetainedHint).toBe(true);
 
     const { markup } = render(state('reserving'), noActions);
     const close = markup.match(/<button[^>]*>[\s\S]*?Close[\s\S]*?<\/button>/u)?.[0] ?? '';
@@ -244,6 +246,8 @@ test('reports multipart progress and explicit cancellation while uploading', () 
     expect(view.busy).toBe(true);
     expect(view.closable).toBe(true);
     expect(view.canCancel).toBe(true);
+    expect(view.terminalCancel).toBeNull();
+    expect(view.showRetainedHint).toBe(true);
     expect(view.reservationName).toBe('archive.zip');
     expect(view.partCount).toBe(2);
 
@@ -303,6 +307,8 @@ test('keeps cancellation explicit and controller-derived after a failed part wri
     expect(view.canRetryReserve).toBe(false);
     expect(view.canReconcile).toBe(false);
     expect(view.errorKey).toBe('upload.error.part');
+    expect(view.terminalCancel).toBeNull();
+    expect(view.showRetainedHint).toBe(true);
 
     const { markup } = render(value, actions);
     expect(markup).toContain(en.upload.status.failed);
@@ -401,7 +407,10 @@ test('shows a fresh picker after a resolved failure or a terminal cancel', () =>
     const cancelledView = uploadDialogView(state('failed', multipart, terminalCancel), eligibility({ start: true }));
     expect(cancelledView.showFilePicker).toBe(true);
     expect(cancelledView.canCancel).toBe(false);
-    expect(cancelledView.errorKey).toBe('upload.error.aborted');
+    expect(cancelledView.statusKey).toBe('upload.status.cancelled');
+    expect(cancelledView.terminalCancel).toBe('aborted');
+    expect(cancelledView.errorKey).toBeNull();
+    expect(cancelledView.showRetainedHint).toBe(false);
 });
 
 test('explains a definitive cancel failure without offering a dead or fresh action', () => {
@@ -416,11 +425,60 @@ test('explains a definitive cancel failure without offering a dead or fresh acti
 
     expect(view.canCancel).toBe(false);
     expect(view.showFilePicker).toBe(false);
+    expect(view.statusKey).toBe('upload.status.failed');
+    expect(view.terminalCancel).toBe('failed');
+    expect(view.errorKey).toBeNull();
+    expect(view.showRetainedHint).toBe(false);
 
     const { markup } = render(value, noActions);
     expect(markup).toContain(en.upload.cancelFailedHint);
+    expect(markup).not.toContain(en.upload.failedHint);
+    expect(markup).not.toContain(en.upload.retained);
+    expect(en.upload.cancelFailedHint).not.toMatch(/reload|retained/i);
     expect(buttonTexts(markup)).not.toContain(en.upload.cancel);
     expect(buttonTexts(markup)).not.toContain(en.upload.start);
+});
+
+test('renders truthful terminal-cancel copy for completed, aborted, and expired reservations', () => {
+    const cases = [
+        {
+            code: 'completed',
+            statusKey: 'upload.status.completed',
+            terminal: 'completed',
+            hint: en.upload.cancelCompletedHint,
+        },
+        {
+            code: 'aborted',
+            statusKey: 'upload.status.cancelled',
+            terminal: 'aborted',
+            hint: en.upload.cancelAbortedHint,
+        },
+        { code: 'expired', statusKey: 'upload.status.expired', terminal: 'expired', hint: en.upload.cancelExpiredHint },
+    ] as const;
+
+    for (const item of cases) {
+        const outcome: UploadOutcome = {
+            kind: 'failed',
+            error: { code: item.code, phase: 'cancel', status: 409 },
+            canRetryReserve: false,
+            canReconcile: false,
+        };
+        const value = state('failed', multipart, outcome);
+        const actions = eligibility({ start: true });
+        const view = uploadDialogView(value, actions);
+
+        expect(view.statusKey).toBe(item.statusKey);
+        expect(view.terminalCancel).toBe(item.terminal);
+        expect(view.errorKey).toBeNull();
+        expect(view.showRetainedHint).toBe(false);
+        expect(view.showFilePicker).toBe(true);
+
+        const { markup } = render(value, actions);
+        expect(markup).toContain(item.hint);
+        expect(markup).not.toContain(en.upload.failedHint);
+        expect(markup).not.toContain(en.upload.retained);
+        expect(markup).not.toContain(en.upload.cancelFailedHint);
+    }
 });
 
 test('has no automatic navigation, cancellation, retry, or legacy fallback in the dialog', () => {

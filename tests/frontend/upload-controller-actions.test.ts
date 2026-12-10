@@ -119,6 +119,22 @@ function failure(outcome: UploadOutcome) {
     return outcome;
 }
 
+async function until(predicate: () => boolean) {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    throw new Error('condition was not reached');
+}
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((onResolve) => {
+        resolve = onResolve;
+    });
+    return { promise, resolve };
+}
+
 /** A multipart attempt whose one provider PUT is rejected, leaving the reservation owned. */
 function rejectedPartHandler(cancel: () => Response) {
     return (call: FetchCall): Response => {
@@ -276,4 +292,70 @@ test('reports a fresh start after a verified completion', async () => {
         reconcile: false,
         cancel: false,
     });
+});
+
+test('offers active cancel while a part is in flight and sends exactly one DELETE', async () => {
+    const put = deferred<Response>();
+    let deletes = 0;
+    const { calls, controller } = testController((call) => {
+        if (call.url === RESERVE_PATH) return jsonResponse({ upload: reservation() }, 201);
+        if (call.url.endsWith('/parts')) {
+            return jsonResponse(signedPart(jsonBody(call).part_number as number));
+        }
+        if (call.url.startsWith('https://provider.example/')) return put.promise;
+        if (call.init.method === 'DELETE') {
+            deletes += 1;
+            return jsonResponse({ code: 'aborted' }, 409);
+        }
+        throw new Error(`unexpected request ${call.url}`);
+    });
+
+    const started = controller.start({ file: FILE, parentId: 9 });
+    await until(() => calls.some((call) => call.url.startsWith('https://provider.example/')));
+
+    // The controller accepts cancel while the part request is still pending; the
+    // dialog's eligibility must therefore surface it during active upload too.
+    expect(controller.actions()).toEqual({
+        start: false,
+        retryReserve: false,
+        reconcile: false,
+        cancel: true,
+    });
+
+    const cancelled = await controller.cancel();
+    expect(failure(cancelled).error.code).toBe('aborted');
+    expect(deletes).toBe(1);
+
+    put.resolve(new Response(null, { status: 200 }));
+    const final = await started;
+
+    // The late part result is ignored and no second DELETE is sent.
+    expect(failure(final).error.code).toBe('aborted');
+    expect(deletes).toBe(1);
+    expect(calls.filter((call) => call.url.startsWith('https://provider.example/'))).toHaveLength(1);
+    expect(controller.actions().start).toBe(true);
+});
+
+test('retains the file for a retryable ambiguous reserve and completes on same-key retry', async () => {
+    let reserves = 0;
+    const { calls, controller } = testController((call) => {
+        if (call.url === RESERVE_PATH) {
+            reserves += 1;
+            if (reserves === 1) return new Response(null, { status: 500 });
+            return jsonResponse({ upload: proxyReservation() }, 201);
+        }
+        if (call.url.endsWith('/content')) return jsonResponse(proxyCompletion());
+        throw new Error(`unexpected request ${call.url}`);
+    });
+
+    await controller.start({ file: FILE, parentId: 9 });
+    expect(controller.actions().retryReserve).toBe(true);
+
+    const retried = await controller.retryReserve();
+
+    expect(retried.kind).toBe('completed');
+    expect(calls.map((call) => call.url)).toEqual([RESERVE_PATH, RESERVE_PATH, `${RESERVE_PATH}/7/content`]);
+    const content = calls.find((call) => call.url.endsWith('/content'));
+    expect(content?.init.body).toBe(FILE);
+    expect(jsonBody(calls[1]).idempotency_key).toBe('attempt-key');
 });

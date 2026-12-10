@@ -383,7 +383,10 @@
         "alreadyCompleted": "This upload was already completed. pDrive did not upload it again.",
         "completedHint": "The file was verified and indexed. The destination folder refreshes automatically when it is open.",
         "cancelledHint": "The upload was cancelled. pDrive does not delete any provider data that was already written.",
-        "cancelFailedHint": "pDrive could not cancel this upload and will not retry the request. Reload the page if you need to abandon this attempt; the provider reservation expires on its own.",
+        "cancelFailedHint": "pDrive could not cancel this upload and will not retry the request. The provider reservation expires on its own.",
+        "cancelCompletedHint": "The upload had already completed before the cancel. The destination folder refreshes automatically when it is open.",
+        "cancelAbortedHint": "The upload was already aborted. pDrive does not delete any provider data.",
+        "cancelExpiredHint": "The upload reservation expired before it was cancelled. Nothing is retried automatically.",
         "failedHint": "The upload did not complete. Nothing is retried automatically; starting a new file begins a new attempt.",
         "ambiguousHint": "The outcome is unknown. Check the result before doing anything else; pDrive does not retry automatically.",
         "status": {
@@ -394,6 +397,7 @@
             "completed": "Upload completed.",
             "cancelled": "Upload cancelled.",
             "failed": "Upload failed.",
+            "expired": "Upload reservation expired.",
             "ambiguous": "Upload outcome unknown."
         },
         "error": {
