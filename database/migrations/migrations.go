@@ -15,4 +15,5 @@ var All = []db.Migration{
 	{Name: "0001_01_01_000009_create_cloud_sync_states_table", Run: createCloudSyncStatesTable},
 	{Name: "0001_01_01_000010_create_cloud_trash_entries_table", Run: createCloudTrashEntriesTable},
 	{Name: "0001_01_01_000011_create_cloud_folder_operations", Run: createCloudFolderOperations},
+	{Name: "0001_01_01_000012_create_cloud_upload_reservations", Run: createCloudUploadReservations},
 }
