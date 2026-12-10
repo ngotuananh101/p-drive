@@ -100,7 +100,14 @@
         "saving": "Đang lưu…",
         "cancel": "Hủy",
         "actions": "Thao tác cho {{name}}",
-        "delete": "Xóa"
+        "delete": "Xóa",
+        "maxUploadBytes": "Kích thước tải lên tối đa (byte)",
+        "maxUploadBytesHint": "0 nghĩa là không giới hạn kích thước trên pDrive. Áp dụng cho mọi nhà cung cấp của kết nối này; giới hạn riêng của nhà cung cấp lưu trữ vẫn có hiệu lực.",
+        "maxUploadBytesInvalid": "Nhập số nguyên từ 0 đến 5.497.558.138.880 byte (5 TiB).",
+        "directUpload": "Tải lên trực tiếp",
+        "directUploadHint": "Tệp được gửi trực tiếp từ trình duyệt đến bucket S3 bằng URL có chữ ký ngắn hạn. Bucket phải cho phép origin này trong CORS từ trước; lưu cài đặt này không thay đổi CORS.",
+        "directUploadInvalid": "Tải lên trực tiếp chỉ khả dụng cho kết nối S3.",
+        "uploadsPending": "Đang có một tệp được tải lên trên kết nối này. Hãy đợi quá trình tải lên hoàn tất rồi lưu lại cài đặt."
     },
     "common": {
         "signIn": "Đăng nhập",
