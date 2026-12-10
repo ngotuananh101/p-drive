@@ -366,5 +366,51 @@
         "unsupportedProvider": "Chỉ kết nối S3 mới thay đổi được CORS.",
         "providerFailure": "Nhà cung cấp lưu trữ từ chối yêu cầu CORS.",
         "requestFailed": "Yêu cầu CORS thất bại."
+    },
+    "upload": {
+        "title": "Tải lên trực tiếp",
+        "hint": "Trình duyệt gửi tệp này trực tiếp đến bucket bằng URL có chữ ký ngắn hạn. Hộp thoại này không thay đổi cài đặt bucket.",
+        "pinned": "Lần tải lên này được gắn với kết nối và thư mục tại thời điểm bắt đầu. Việc điều hướng nơi khác không di chuyển hay hủy nó.",
+        "chooseFile": "Chọn tệp",
+        "start": "Bắt đầu tải lên",
+        "close": "Đóng",
+        "cancel": "Hủy tải lên",
+        "reconcile": "Kiểm tra kết quả",
+        "retryReserve": "Thử lại chỗ đặt trước",
+        "progress": "Tiến độ tải lên",
+        "parts": "Phần của tệp nhiều phần",
+        "alreadyCompleted": "Tệp này đã được tải lên trước đó. pDrive không tải lên lại.",
+        "completedHint": "Tệp đã được xác minh và lập chỉ mục. Hãy đóng hộp thoại này và làm mới thư mục để xem.",
+        "cancelledHint": "Quá trình tải lên đã bị hủy. pDrive không xóa dữ liệu nhà cung cấp đã được ghi.",
+        "failedHint": "Quá trình tải lên chưa hoàn tất. pDrive không tự động thử lại.",
+        "ambiguousHint": "Chưa xác định được kết quả. Hãy kiểm tra kết quả trước khi làm gì khác; pDrive không tự động thử lại.",
+        "status": {
+            "ready": "Sẵn sàng tải lên từ trình duyệt này.",
+            "reserving": "Đang đặt trước đích…",
+            "uploading": "Đang tải tệp lên…",
+            "finalizing": "Đang hoàn tất quá trình tải lên…",
+            "completed": "Tải lên hoàn tất.",
+            "cancelled": "Đã hủy tải lên.",
+            "failed": "Tải lên thất bại.",
+            "ambiguous": "Chưa xác định kết quả tải lên."
+        },
+        "error": {
+            "session": "Phiên làm việc đã hết hạn. Hãy tải lại trang và thử lại.",
+            "request": "Yêu cầu tải lên thất bại. Hãy kiểm tra kết nối và chỉ bắt đầu lại khi chắc chắn an toàn.",
+            "invalid": "pDrive không thể dùng tệp hoặc yêu cầu này. Hãy chọn tệp khác và thử lại.",
+            "part": "Phần tải lên bị từ chối. Hãy hủy lần tải lên này trước khi bắt đầu lại.",
+            "notFound": "Kết nối, thư mục hoặc lần tải lên này không còn tồn tại. Hãy làm mới và thử lại.",
+            "inactive": "Kết nối này không hoạt động. Hãy kết nối lại trước khi tải lên.",
+            "conflict": "Đang có một lần tải lên hoặc thay đổi thư mục khác trên kết nối này. Hãy đợi hoàn tất rồi kiểm tra lại.",
+            "completed": "Lần tải lên này đã hoàn tất.",
+            "aborted": "Lần tải lên này đã bị hủy hoặc dừng trước đó.",
+            "expired": "Chỗ đặt trước đã hết hạn trước khi hoàn tất. Hãy hủy và bắt đầu lần tải lên mới.",
+            "disabled": "Tải lên trực tiếp chưa được bật cho kết nối này.",
+            "tooLarge": "Tệp lớn hơn giới hạn của kết nối này.",
+            "unsupported": "Nhà cung cấp lưu trữ không thể hoàn tất an toàn lần tải lên này. pDrive sẽ không tự thử cách khác.",
+            "ambiguous": "Phản hồi từ nhà cung cấp không rõ ràng. Hãy kiểm tra kết quả trước khi thử lại.",
+            "unavailable": "Tải lên tạm thời không khả dụng. Hãy thử lại sau.",
+            "failed": "Quá trình tải lên chưa hoàn tất. Hãy kiểm tra quyền của bucket và tệp."
+        }
     }
 }

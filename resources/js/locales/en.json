@@ -366,5 +366,51 @@
         "unsupportedProvider": "CORS changes are only available for S3 connections.",
         "providerFailure": "The storage provider rejected the CORS request.",
         "requestFailed": "The CORS request failed."
+    },
+    "upload": {
+        "title": "Direct upload",
+        "hint": "The browser sends this file straight to the bucket with short-lived signed URLs. This dialog never changes bucket settings.",
+        "pinned": "This attempt stays pinned to the connection and folder where it started. Navigating elsewhere does not move or cancel it.",
+        "chooseFile": "Choose file",
+        "start": "Start upload",
+        "close": "Close",
+        "cancel": "Cancel upload",
+        "reconcile": "Check result",
+        "retryReserve": "Retry reservation",
+        "progress": "Upload progress",
+        "parts": "Multipart parts",
+        "alreadyCompleted": "This upload was already completed. pDrive did not upload it again.",
+        "completedHint": "The file was verified and indexed. Close this dialog and refresh the folder to see it.",
+        "cancelledHint": "The upload was cancelled. pDrive does not delete any provider data that was already written.",
+        "failedHint": "The upload did not complete. Nothing is retried automatically.",
+        "ambiguousHint": "The outcome is unknown. Check the result before doing anything else; pDrive does not retry automatically.",
+        "status": {
+            "ready": "Ready to upload from this browser.",
+            "reserving": "Reserving the destination…",
+            "uploading": "Uploading the file…",
+            "finalizing": "Finalizing the upload…",
+            "completed": "Upload completed.",
+            "cancelled": "Upload cancelled.",
+            "failed": "Upload failed.",
+            "ambiguous": "Upload outcome unknown."
+        },
+        "error": {
+            "session": "Your session expired. Reload the page and try again.",
+            "request": "The upload request failed. Check your connection and only start over if it is safe to do so.",
+            "invalid": "pDrive could not use this file or request. Choose another file and try again.",
+            "part": "The upload part was rejected. Cancel this upload before starting again.",
+            "notFound": "This connection, folder, or upload no longer exists. Refresh and try again.",
+            "inactive": "This connection is not active. Reconnect it before uploading.",
+            "conflict": "Another upload or folder change is in progress on this connection. Wait for it to finish, then check again.",
+            "completed": "This upload is already completed.",
+            "aborted": "This upload was already cancelled or aborted.",
+            "expired": "This upload reservation expired before it finished. Cancel it and start a new upload.",
+            "disabled": "Direct upload is not enabled for this connection.",
+            "tooLarge": "The file is larger than this connection allows.",
+            "unsupported": "The storage provider cannot safely complete this upload. Nothing else will be tried automatically.",
+            "ambiguous": "The provider answer was ambiguous. Check the result before trying again.",
+            "unavailable": "Uploads are temporarily unavailable. Try again later.",
+            "failed": "The upload did not complete. Check the bucket permissions and the file."
+        }
     }
 }

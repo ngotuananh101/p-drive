@@ -14,6 +14,7 @@ import { downloadLink } from '../components/filePreview';
 import { PendingButton } from '../components/PendingButton';
 import { S3FileDialog, S3FileMenu, S3TrashDialog, type S3FileAction } from '../components/S3FileActions';
 import { S3FolderProgress } from '../components/S3FolderProgress';
+import { UploadDialog, UPLOAD_DIALOG_ENABLED } from '../components/UploadDialog';
 import { type CloudConnection, ProviderIcon, WorkspaceIcon, providerNames } from '../components/workspace';
 import { OverviewCards, RecentFiles, type OverviewState } from '../components/workspaceOverview';
 import { useLogout } from '../hooks/useLogout';
@@ -114,6 +115,9 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
     const [connectionsResult, setConnectionsResult] = useState<{ revision: number; failed: boolean }>();
     const [editingCloud, setEditingCloud] = useState<CloudConnection | null>(null);
     const [deletingCloud, setDeletingCloud] = useState<CloudConnection | null>(null);
+    // Captured when the upload starts so navigating to another folder or connection
+    // cannot retarget, cancel, or retry the pinned attempt.
+    const [uploadDialog, setUploadDialog] = useState<{ connectionId: number; parentId: number | null } | null>(null);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -195,6 +199,7 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                         theme={theme}
                         folders={folders}
                         search={location.search}
+                        onUpload={(parentId) => setUploadDialog({ connectionId: selectedCloud.id, parentId })}
                     />
                 ) : selectedID !== null ? (
                     !failed && (
@@ -276,6 +281,16 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                         onDeleted={cloudDeleted}
                     />
                 )}
+                {UPLOAD_DIALOG_ENABLED && uploadDialog && (
+                    <UploadDialog
+                        key={uploadDialog.connectionId + ':' + (uploadDialog.parentId ?? 'root')}
+                        connectionId={uploadDialog.connectionId}
+                        parentId={uploadDialog.parentId}
+                        theme={theme}
+                        enabled={UPLOAD_DIALOG_ENABLED}
+                        onClose={() => setUploadDialog(null)}
+                    />
+                )}
             </div>
         </WorkspaceLayout>
     );
@@ -286,18 +301,22 @@ function CloudBrowser({
     theme,
     folders,
     search,
+    onUpload,
 }: {
     cloud: CloudConnection;
     theme: 'light' | 'dark';
     folders: FolderLink[];
     search: string;
+    onUpload: (parentId: number | null) => void;
 }) {
     const { t, language } = useAppLanguage();
     const params = new URLSearchParams(search);
     const cursors = [null, ...params.getAll('after')];
     const rawAction = params.get('action');
     const action =
-        provider === 's3' && status === 'active' && (rawAction === 'folder' || rawAction === 'upload')
+        provider === 's3' &&
+        status === 'active' &&
+        (rawAction === 'folder' || (!UPLOAD_DIALOG_ENABLED && rawAction === 'upload'))
             ? rawAction
             : null;
     const view = params.get('view') === 'grid' ? 'grid' : 'list';
@@ -535,7 +554,7 @@ function CloudBrowser({
                                 {t('workspace.newFolder')}
                             </Button>
                             <Button
-                                onPress={() => openAction('upload')}
+                                onPress={() => (UPLOAD_DIALOG_ENABLED ? onUpload(parent) : openAction('upload'))}
                                 className="pdrive-button pdrive-button--primary"
                             >
                                 <WorkspaceIcon name="upload" />
