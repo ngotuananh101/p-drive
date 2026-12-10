@@ -382,6 +382,54 @@ test('gate-on temporary credentials name the settings that remain editable', () 
     expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
 });
 
+test.each(['unreadable', 'unavailable'] as const)(
+    'prioritizes the blocked copy for gate-on temporary credentials after a %s failure',
+    (rotationBlocked) => {
+        const details: CloudEditDetails = {
+            ...s3Details,
+            s3: { ...s3Details.s3!, temporary_credentials: true },
+        };
+        const session: CloudEditSession = { ...loadedCloudEditSession(details), rotationBlocked };
+        const markup = renderForm({ details, session });
+
+        expect(markup).toContain(
+            rotationBlocked === 'unreadable'
+                ? 'Stored credentials cannot be read. Credentials cannot be replaced here; you can still update the connection name.'
+                : 'Credential encryption is unavailable. Credentials cannot be replaced here; you can still update the connection name.',
+        );
+        expect(markup).toContain(
+            rotationBlocked === 'unreadable'
+                ? 'Stored S3 credentials cannot be read. Upload settings cannot be changed; you can still update the connection name.'
+                : 'Credential encryption is unavailable on this server. Upload settings cannot be changed; you can still update the connection name.',
+        );
+        expect(markup).not.toContain('This connection uses temporary credentials');
+        expect(markup).not.toContain('direct download, and upload settings');
+        expect(markup).not.toContain('id="cloud-edit-access-key"');
+        expect(markup).not.toContain('id="cloud-edit-secret-key"');
+        expect(isDisabled(inputMarkup(markup, 'cloud-edit-max-upload-bytes'))).toBe(true);
+        expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-upload'))).toBe(true);
+        expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-download'))).toBe(true);
+        expect(isDisabled(buttonMarkup(markup, 'Save changes'))).toBe(false);
+    },
+);
+
+test('keeps gate-off temporary copy after an unreadable failure', () => {
+    const details: CloudEditDetails = {
+        ...s3Details,
+        s3: { ...s3Details.s3!, temporary_credentials: true },
+    };
+    const session: CloudEditSession = { ...loadedCloudEditSession(details), rotationBlocked: 'unreadable' };
+    const markup = renderForm({ details, session, uploadSettingsEnabled: false });
+
+    expect(markup).toContain(
+        'This connection uses temporary credentials. Credentials cannot be replaced here; you can still update the name.',
+    );
+    expect(markup).not.toContain('Stored credentials cannot be read. Credentials cannot be replaced here;');
+    expect(markup).not.toContain('Upload settings cannot be changed');
+    expect(markup).not.toContain('id="cloud-edit-max-upload-bytes"');
+    expect(isDisabled(inputMarkup(markup, 'cloud-edit-direct-download'))).toBe(false);
+});
+
 test('gate-on inactive connections name the settings that remain editable', () => {
     const connection: CloudConnection = { ...activeS3Connection, status: 'disconnecting' };
     const markup = renderForm({ connection });

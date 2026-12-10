@@ -469,6 +469,11 @@ const rotationMessagesWithSettings = {
     unavailable: 'cloudEdit.credentialsUnavailableSettings',
 } as const;
 
+// Temporary credentials normally keep the settings editable, but unreadable or
+// unavailable details lock them; the blocked copy wins over the temporary
+// capability promise.
+type UploadSettingsBlockedStatus = 'unreadable' | 'unavailable';
+
 function loadMessage(error: 'request' | 'session' | 'notFound' | 'conflict') {
     return loadMessages[error];
 }
@@ -480,8 +485,13 @@ function formMessage(error: CloudEditErrorCode) {
 function rotationMessage(
     rotation: Exclude<CloudEditRotationState, 'available' | 'none'>,
     uploadSettingsEnabled: boolean,
+    blockedSettingsStatus: UploadSettingsBlockedStatus | null,
 ) {
-    return uploadSettingsEnabled ? rotationMessagesWithSettings[rotation] : rotationMessages[rotation];
+    if (!uploadSettingsEnabled) return rotationMessages[rotation];
+    if (rotation === 'temporary' && blockedSettingsStatus) {
+        return rotationMessagesWithSettings[blockedSettingsStatus];
+    }
+    return rotationMessagesWithSettings[rotation];
 }
 
 function detailsStatusMessage(status: 'unreadable' | 'unavailable') {
@@ -495,17 +505,21 @@ export function uploadSettingsBlockedMessage(
     rotationBlocked: CloudEditSession['rotationBlocked'],
     uploadSettingsEnabled: boolean,
 ): 'cloudEdit.uploadSettingsUnreadable' | 'cloudEdit.uploadSettingsUnavailable' | null {
-    if (!uploadSettingsEnabled || !details || !cloudEditUploadSettingsBlocked(details, rotationBlocked)) {
-        return null;
-    }
-    const status =
-        details.detail_status === 'unreadable' || details.detail_status === 'unavailable'
-            ? details.detail_status
-            : rotationBlocked === 'unreadable' || rotationBlocked === 'unavailable'
-              ? rotationBlocked
-              : null;
+    if (!uploadSettingsEnabled) return null;
+    const status = uploadSettingsBlockedStatus(details, rotationBlocked);
     if (!status) return null;
     return status === 'unreadable' ? 'cloudEdit.uploadSettingsUnreadable' : 'cloudEdit.uploadSettingsUnavailable';
+}
+
+function uploadSettingsBlockedStatus(
+    details: CloudEditDetails | null,
+    rotationBlocked: CloudEditSession['rotationBlocked'],
+): UploadSettingsBlockedStatus | null {
+    if (!cloudEditUploadSettingsBlocked(details, rotationBlocked)) return null;
+    if (details?.detail_status === 'unreadable' || details?.detail_status === 'unavailable') {
+        return details.detail_status;
+    }
+    return rotationBlocked === 'unreadable' || rotationBlocked === 'unavailable' ? rotationBlocked : null;
 }
 
 export function CloudEditForm({
@@ -551,7 +565,8 @@ export function CloudEditForm({
     // A CORS apply changes the same bucket configuration, so the connection form
     // stays locked until the apply settles; previewing never blocks saving.
     const locked = pending || corsApplyPending;
-    const settingsBlocked = uploadSettingsEnabled && cloudEditUploadSettingsBlocked(details, session.rotationBlocked);
+    const blockedSettingsStatus = uploadSettingsBlockedStatus(details, session.rotationBlocked);
+    const settingsBlocked = uploadSettingsEnabled && blockedSettingsStatus !== null;
     const settingsLocked = locked || settingsBlocked;
     const blockedSettingsMessage = uploadSettingsBlockedMessage(
         details,
@@ -787,7 +802,7 @@ export function CloudEditForm({
                                 ) : (
                                     rotation !== 'none' && (
                                         <p role="alert" className={errorClass}>
-                                            {t(rotationMessage(rotation, uploadSettingsEnabled))}
+                                            {t(rotationMessage(rotation, uploadSettingsEnabled, blockedSettingsStatus))}
                                         </p>
                                     )
                                 )}
