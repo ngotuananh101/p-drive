@@ -54,6 +54,9 @@ func Options() laravel.Options {
 			if err := mails.RegisterSMTP(app); err != nil {
 				return err
 			}
+			if err := RegisterChunkUploads(app); err != nil {
+				return err
+			}
 			return services.Register(app)
 		},
 	}
