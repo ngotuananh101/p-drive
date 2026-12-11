@@ -277,6 +277,12 @@ func (h *ChunkIngress) commitChunk(ctx context.Context, reservation ChunkReserva
 				return chunkFailure(uploads.ErrReservationNotFound), nil
 			}
 			token := record.Snapshot.SpoolToken
+			// The staged bytes live under the reservation's spool token, so the
+			// manifest may only be recorded for the intake that owns that same
+			// token; a mismatch would hand the worker a different directory.
+			if token != reservation.Token {
+				return chunkFailure(uploads.ErrChunkStagingLease), nil
+			}
 			leased, err := record.BeginStaging(now, token)
 			if err != nil {
 				return chunkFailure(err), nil

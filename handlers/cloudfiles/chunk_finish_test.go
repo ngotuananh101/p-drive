@@ -167,6 +167,12 @@ func (s *fakeChunkFinishStore) Save(_ context.Context, record uploads.ChunkIntak
 	return cloneChunkFinishRecord(saved), nil
 }
 
+func (s *fakeChunkFinishStore) replace(record uploads.ChunkIntakeRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records[record.Snapshot.ReservationID] = cloneChunkFinishRecord(record)
+}
+
 func (s *fakeChunkFinishStore) record(reservationID int64) uploads.ChunkIntakeRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()

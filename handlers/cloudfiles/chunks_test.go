@@ -959,3 +959,28 @@ func TestChunkIngressCompletesAMultiChunkFile(t *testing.T) {
 		t.Fatalf("finish body = %s", finished.Body)
 	}
 }
+
+// TestChunkIngressFailsClosedOnAMismatchedIntakeSpoolToken pins the ruling that
+// the staging token is the intake's own spool token: if the record names a
+// different spool directory than the staged bytes, the manifest write fails
+// instead of handing the worker the wrong chunks.
+func TestChunkIngressFailsClosedOnAMismatchedIntakeSpoolToken(t *testing.T) {
+	data := []byte("hello chunk")
+	reservation := newTestChunkReservation(t, int64(len(data)))
+	ingress, _, _ := newChunkTestIngress(t, reservation, nil)
+	useFakeChunkReadDeadline(ingress)
+	store := chunkTestIntakeStore(ingress)
+	mismatched := store.record(reservation.ID)
+	mismatched.Snapshot.SpoolToken = strings.Repeat("f", 32)
+	store.replace(mismatched)
+	client := newChunkTestClient(t, ingress)
+
+	response := client.Do(chunkBodyRequest(t, chunkTestPath, data))
+	if response.Status != http.StatusConflict {
+		t.Fatalf("status = %d body = %s, want 409 for a mismatched intake token", response.Status, response.Body)
+	}
+	assertChunkFailureCode(t, response, "conflict")
+	if record := store.record(reservation.ID); len(record.Manifest) != 0 || record.StagingLease != nil {
+		t.Fatalf("mismatched token recorded a chunk: %+v", record)
+	}
+}
