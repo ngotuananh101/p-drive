@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -136,7 +137,7 @@ func TestStagePublishesVerifiedPrivateChunk(t *testing.T) {
 	if result.Index != 0 || result.Length != size || result.SHA256 != sha256Hex(data) || result.AlreadyStaged {
 		t.Fatalf("Stage() = %+v, want a newly published chunk", result)
 	}
-	requirePrivateMode(t, spool.root, true)
+	requirePrivateMode(t, spool.rootPath, true)
 	requirePrivateMode(t, spool.uploadDir(id), true)
 	requirePrivateMode(t, spool.tempDir(id), true)
 	requirePrivateMode(t, spool.chunkPath(id, 0), false)
@@ -272,7 +273,7 @@ func TestStageRejectsPathTraversalUploadID(t *testing.T) {
 	if !errors.Is(err, ErrInvalidChunk) {
 		t.Fatalf("Stage() error = %v, want invalid chunk", err)
 	}
-	entries, err := os.ReadDir(spool.root)
+	entries, err := os.ReadDir(spool.rootPath)
 	if err != nil {
 		t.Fatalf("read spool root: %v", err)
 	}
@@ -283,10 +284,22 @@ func TestStageRejectsPathTraversalUploadID(t *testing.T) {
 
 func newTestChunkSpool(t *testing.T) *ChunkSpool {
 	t.Helper()
-	spool, err := NewChunkSpool(filepath.Join(t.TempDir(), "chunk-spool"))
+	root := filepath.Join(t.TempDir(), "chunk-spool")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatalf("create spool root: %v", err)
+	}
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatalf("make spool root private: %v", err)
+	}
+	spool, err := NewChunkSpool(root)
 	if err != nil {
 		t.Fatalf("NewChunkSpool() error = %v", err)
 	}
+	t.Cleanup(func() {
+		if err := spool.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	})
 
 	return spool
 }
@@ -597,8 +610,8 @@ func TestCleanupTempsRemovesOnlyStaleTemporaryFiles(t *testing.T) {
 	}
 	tempDir := spool.tempDir(id)
 	now := time.Now()
-	oldTemp := filepath.Join(tempDir, "interrupted.part")
-	recentTemp := filepath.Join(tempDir, "active.part")
+	oldTemp := filepath.Join(tempDir, "chunk-interrupted.part")
+	recentTemp := filepath.Join(tempDir, "chunk-active.part")
 	if err := os.WriteFile(oldTemp, []byte("partial"), 0o600); err != nil {
 		t.Fatalf("write old temp: %v", err)
 	}
@@ -701,4 +714,474 @@ func TestStageTightensExistingSpoolDirectories(t *testing.T) {
 	}
 	requirePrivateMode(t, spool.uploadDir(id), true)
 	requirePrivateMode(t, spool.tempDir(id), true)
+}
+
+func TestNewChunkSpoolRequiresExistingPrivateRoot(t *testing.T) {
+	base := t.TempDir()
+	if _, err := NewChunkSpool(filepath.Join(base, "missing")); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("NewChunkSpool(missing) error = %v, want storage unavailable", err)
+	}
+
+	broad := filepath.Join(base, "broad")
+	if err := os.Mkdir(broad, 0o700); err != nil {
+		t.Fatalf("create broad root: %v", err)
+	}
+	if err := os.Chmod(broad, 0o755); err != nil {
+		t.Fatalf("broaden root: %v", err)
+	}
+	if _, err := NewChunkSpool(broad); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("NewChunkSpool(broad) error = %v, want storage unavailable", err)
+	}
+
+	private := filepath.Join(base, "private")
+	if err := os.Mkdir(private, 0o700); err != nil {
+		t.Fatalf("create private root: %v", err)
+	}
+	if err := os.Chmod(private, 0o700); err != nil {
+		t.Fatalf("make root private: %v", err)
+	}
+	spool, err := NewChunkSpool(private)
+	if err != nil {
+		t.Fatalf("NewChunkSpool(private) error = %v", err)
+	}
+	if err := spool.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+}
+
+func TestNewChunkSpoolRejectsSymlinkedRoot(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatalf("create real root: %v", err)
+	}
+	if err := os.Chmod(real, 0o700); err != nil {
+		t.Fatalf("make real root private: %v", err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink root: %v", err)
+	}
+	if _, err := NewChunkSpool(link); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("NewChunkSpool(symlink) error = %v, want storage unavailable", err)
+	}
+}
+
+func TestStageSyncsParentDirectoryEntriesInOrder(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	recorder := &syncRecorder{}
+	spool.sync = recorder.sync
+	data := []byte("durable")
+	request := StageChunkRequest{
+		UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: bytes.NewReader(data),
+	}
+	if _, err := spool.Stage(context.Background(), request); err != nil {
+		t.Fatalf("first Stage() error = %v", err)
+	}
+	requireSyncCalls(t, recorder.calls, []string{".", id, id})
+
+	request.Body = bytes.NewReader(data)
+	if _, err := spool.Stage(context.Background(), request); err != nil {
+		t.Fatalf("retry Stage() error = %v", err)
+	}
+	requireSyncCalls(t, recorder.calls, []string{".", id, id, id})
+}
+
+func TestStageStopsOnRootSyncFailureBeforeTempFile(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	recorder := &syncRecorder{failAt: 1, err: errTestSync}
+	spool.sync = recorder.sync
+	body := &readCounter{reader: bytes.NewReader([]byte("durable"))}
+
+	_, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: 7, Index: 0, SHA256: sha256Hex([]byte("durable")), Body: body,
+	})
+	if !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("Stage() error = %v, want storage unavailable", err)
+	}
+	requireSyncCalls(t, recorder.calls, []string{"."})
+	if body.reads != 0 {
+		t.Fatalf("body read %d times after root sync failure, want 0", body.reads)
+	}
+	requireNoChunk(t, spool, id, 0)
+	requireNoTemps(t, spool, id)
+	if _, err := os.Stat(spool.uploadDir(id)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("upload dir was not removed after root sync failure: %v", err)
+	}
+}
+
+func TestStageStopsOnUploadDirSyncFailureBeforeBody(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	recorder := &syncRecorder{failAt: 2, err: errTestSync}
+	spool.sync = recorder.sync
+	body := &readCounter{reader: bytes.NewReader([]byte("durable"))}
+
+	_, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: 7, Index: 0, SHA256: sha256Hex([]byte("durable")), Body: body,
+	})
+	if !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("Stage() error = %v, want storage unavailable", err)
+	}
+	requireSyncCalls(t, recorder.calls, []string{".", id})
+	if body.reads != 0 {
+		t.Fatalf("body read %d times after upload dir sync failure, want 0", body.reads)
+	}
+	requireNoChunk(t, spool, id, 0)
+	requireNoTemps(t, spool, id)
+	if _, err := os.Stat(spool.tempDir(id)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("temp dir was not removed after upload dir sync failure: %v", err)
+	}
+}
+
+func TestStageReportsPublishSyncFailureAndRetriesDurably(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	recorder := &syncRecorder{failAt: 3, err: errTestSync}
+	spool.sync = recorder.sync
+	data := []byte("durable")
+	request := StageChunkRequest{
+		UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: bytes.NewReader(data),
+	}
+	if _, err := spool.Stage(context.Background(), request); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("Stage() error = %v, want storage unavailable", err)
+	}
+	requireSyncCalls(t, recorder.calls, []string{".", id, id})
+	if _, err := spool.Open(id, 0); err != nil {
+		t.Fatalf("published chunk missing after publish sync failure: %v", err)
+	}
+
+	spool.sync = nil
+	request.Body = bytes.NewReader(data)
+	result, err := spool.Stage(context.Background(), request)
+	if err != nil {
+		t.Fatalf("retry Stage() error = %v", err)
+	}
+	if !result.AlreadyStaged {
+		t.Fatal("retry did not report the already published chunk")
+	}
+}
+
+func TestStageIdenticalRetrySyncFailureReturnsStorageError(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	data := []byte("durable")
+	request := StageChunkRequest{
+		UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: bytes.NewReader(data),
+	}
+	if _, err := spool.Stage(context.Background(), request); err != nil {
+		t.Fatalf("first Stage() error = %v", err)
+	}
+
+	recorder := &syncRecorder{failAt: 1, err: errTestSync}
+	spool.sync = recorder.sync
+	request.Body = bytes.NewReader(data)
+	if _, err := spool.Stage(context.Background(), request); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("identical retry error = %v, want storage unavailable", err)
+	}
+	requireSyncCalls(t, recorder.calls, []string{id})
+
+	spool.sync = nil
+	request.Body = bytes.NewReader(data)
+	result, err := spool.Stage(context.Background(), request)
+	if err != nil {
+		t.Fatalf("durable retry error = %v", err)
+	}
+	if !result.AlreadyStaged {
+		t.Fatal("durable retry did not report the already published chunk")
+	}
+}
+
+func TestStageRejectsSymlinkedUploadDir(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, spool.uploadDir(id)); err != nil {
+		t.Fatalf("symlink upload dir: %v", err)
+	}
+	body := &readCounter{reader: bytes.NewReader([]byte("abc"))}
+	_, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: 3, Index: 0, SHA256: sha256Hex([]byte("abc")), Body: body,
+	})
+	if !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("Stage() error = %v, want storage unavailable", err)
+	}
+	if body.reads != 0 {
+		t.Fatalf("body read %d times through a symlinked upload dir, want 0", body.reads)
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatalf("read outside dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("outside dir has %d entries after symlinked upload dir rejection", len(entries))
+	}
+}
+
+func TestStageRejectsSymlinkedTempDir(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	if err := os.Mkdir(spool.uploadDir(id), 0o700); err != nil {
+		t.Fatalf("create upload dir: %v", err)
+	}
+	if err := os.Chmod(spool.uploadDir(id), 0o700); err != nil {
+		t.Fatalf("make upload dir private: %v", err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, spool.tempDir(id)); err != nil {
+		t.Fatalf("symlink temp dir: %v", err)
+	}
+	body := &readCounter{reader: bytes.NewReader([]byte("abc"))}
+	_, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: 3, Index: 0, SHA256: sha256Hex([]byte("abc")), Body: body,
+	})
+	if !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("Stage() error = %v, want storage unavailable", err)
+	}
+	if body.reads != 0 {
+		t.Fatalf("body read %d times through a symlinked temp dir, want 0", body.reads)
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatalf("read outside dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("outside dir has %d entries after symlinked temp dir rejection", len(entries))
+	}
+}
+
+func TestStageAndOpenRejectSymlinkedFinalPath(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	if err := os.Mkdir(spool.uploadDir(id), 0o700); err != nil {
+		t.Fatalf("create upload dir: %v", err)
+	}
+	if err := os.Chmod(spool.uploadDir(id), 0o700); err != nil {
+		t.Fatalf("make upload dir private: %v", err)
+	}
+	if err := os.Mkdir(spool.tempDir(id), 0o700); err != nil {
+		t.Fatalf("create temp dir: %v", err)
+	}
+	if err := os.Chmod(spool.tempDir(id), 0o700); err != nil {
+		t.Fatalf("make temp dir private: %v", err)
+	}
+	data := []byte("target")
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, data, 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	if err := os.Symlink(target, spool.chunkPath(id, 0)); err != nil {
+		t.Fatalf("symlink final path: %v", err)
+	}
+	body := &readCounter{reader: bytes.NewReader(data)}
+	_, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: body,
+	})
+	if !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("Stage() error = %v, want storage unavailable", err)
+	}
+	if body.reads != 0 {
+		t.Fatalf("body read %d times for a symlinked final path, want 0", body.reads)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("symlinked final target was modified")
+	}
+	if _, err := spool.Open(id, 0); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("Open() error = %v, want storage unavailable", err)
+	}
+	requireNoTemps(t, spool, id)
+}
+
+func TestOpenRejectsNonPrivateUploadDirectory(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	data := []byte("private")
+	if _, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: bytes.NewReader(data),
+	}); err != nil {
+		t.Fatalf("Stage() error = %v", err)
+	}
+	if err := os.Chmod(spool.uploadDir(id), 0o755); err != nil {
+		t.Fatalf("broaden upload dir: %v", err)
+	}
+	if _, err := spool.Open(id, 0); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("Open() error = %v, want storage unavailable", err)
+	}
+}
+
+func TestCleanupTempsRejectsSymlinkedUploadDirectory(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	outside := t.TempDir()
+	stale := filepath.Join(outside, "chunk-stale.part")
+	if err := os.WriteFile(stale, []byte("partial"), 0o600); err != nil {
+		t.Fatalf("write outside temp: %v", err)
+	}
+	if err := os.Symlink(outside, spool.uploadDir(id)); err != nil {
+		t.Fatalf("symlink upload dir: %v", err)
+	}
+	if _, err := spool.CleanupTemps(id, time.Now()); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("CleanupTemps() error = %v, want storage unavailable", err)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("cleanup traversed a symlinked upload dir: %v", err)
+	}
+}
+
+func TestCleanupTempsRejectsSymlinkedTempDirectory(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	data := []byte("published")
+	if _, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: bytes.NewReader(data),
+	}); err != nil {
+		t.Fatalf("Stage() error = %v", err)
+	}
+	if err := os.Remove(spool.tempDir(id)); err != nil {
+		t.Fatalf("remove temp dir: %v", err)
+	}
+	outside := t.TempDir()
+	stale := filepath.Join(outside, "chunk-stale.part")
+	if err := os.WriteFile(stale, []byte("partial"), 0o600); err != nil {
+		t.Fatalf("write outside temp: %v", err)
+	}
+	if err := os.Symlink(outside, spool.tempDir(id)); err != nil {
+		t.Fatalf("symlink temp dir: %v", err)
+	}
+	if _, err := spool.CleanupTemps(id, time.Now()); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("CleanupTemps() error = %v, want storage unavailable", err)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("cleanup traversed a symlinked temp dir: %v", err)
+	}
+	if _, err := spool.Open(id, 0); err != nil {
+		t.Fatalf("published chunk affected by cleanup rejection: %v", err)
+	}
+}
+
+func TestCleanupTempsOnlyRemovesChunkTemporaryFiles(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	data := []byte("published")
+	if _, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: bytes.NewReader(data),
+	}); err != nil {
+		t.Fatalf("Stage() error = %v", err)
+	}
+	tempDir := spool.tempDir(id)
+	old := time.Now().Add(-2 * time.Hour)
+	for _, name := range []string{"0.chunk", "chunk-stale.part"} {
+		path := filepath.Join(tempDir, name)
+		if err := os.WriteFile(path, []byte("partial"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatalf("age %s: %v", name, err)
+		}
+	}
+	removed, err := spool.CleanupTemps(id, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("CleanupTemps() error = %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("CleanupTemps() removed %d files, want only the chunk temp file", removed)
+	}
+	if _, err := os.Stat(filepath.Join(tempDir, "0.chunk")); err != nil {
+		t.Fatalf("cleanup removed a non-temporary file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tempDir, "chunk-stale.part")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale chunk temp still exists: %v", err)
+	}
+	if _, err := spool.Open(id, 0); err != nil {
+		t.Fatalf("published chunk affected by cleanup: %v", err)
+	}
+}
+
+func TestCleanupTempsRejectsBroadTempDirectory(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	data := []byte("published")
+	if _, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: bytes.NewReader(data),
+	}); err != nil {
+		t.Fatalf("Stage() error = %v", err)
+	}
+	if err := os.Chmod(spool.tempDir(id), 0o755); err != nil {
+		t.Fatalf("broaden temp dir: %v", err)
+	}
+	if _, err := spool.CleanupTemps(id, time.Now()); !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("CleanupTemps() error = %v, want storage unavailable", err)
+	}
+	if _, err := spool.Open(id, 0); err != nil {
+		t.Fatalf("published chunk affected by cleanup rejection: %v", err)
+	}
+}
+
+func TestCleanupTempsIgnoresSymlinkEntries(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	data := []byte("published")
+	if _, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: bytes.NewReader(data),
+	}); err != nil {
+		t.Fatalf("Stage() error = %v", err)
+	}
+	link := filepath.Join(spool.tempDir(id), "chunk-link.part")
+	if err := os.Symlink(filepath.Join("..", "0.chunk"), link); err != nil {
+		t.Fatalf("symlink temp entry: %v", err)
+	}
+	removed, err := spool.CleanupTemps(id, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("CleanupTemps() error = %v", err)
+	}
+	if removed != 0 {
+		t.Fatalf("CleanupTemps() removed %d symlink entries, want 0", removed)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("cleanup removed a symlink entry: %v", err)
+	}
+	if _, err := spool.Open(id, 0); err != nil {
+		t.Fatalf("published chunk affected by symlink cleanup: %v", err)
+	}
+}
+
+type syncRecorder struct {
+	calls  []string
+	failAt int
+	err    error
+}
+
+func (r *syncRecorder) sync(root *os.Root, name string) error {
+	r.calls = append(r.calls, name)
+	if r.failAt > 0 && len(r.calls) == r.failAt {
+		return r.err
+	}
+
+	return syncRootedDir(root, name)
+}
+
+var errTestSync = errors.New("test directory sync failure")
+
+type readCounter struct {
+	reader io.Reader
+	reads  int
+}
+
+func (r *readCounter) Read(p []byte) (int, error) {
+	r.reads++
+
+	return r.reader.Read(p)
+}
+
+func requireSyncCalls(t *testing.T, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("directory sync calls = %v, want %v", got, want)
+	}
 }

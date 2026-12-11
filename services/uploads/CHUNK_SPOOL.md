@@ -20,14 +20,15 @@ cloud object. It stores only local intake bytes.
 
 | API | Contract |
 | --- | --- |
-| `NewChunkSpool(root)` | Creates the private root if needed. The caller supplies a dedicated directory off the public tree, shared by web and worker. |
+| `NewChunkSpool(root)` | Opens an already-created private root. Deployment must create the root and make its parent entry durable; the spool never creates the root or its ancestors. The root must be a real app-owned directory with mode `0700`, off the public tree, shared by web and worker. |
+| `Close()` | Releases the root directory handle. |
 | `NewUploadID()` | Returns a 128-bit opaque token: 32 lowercase hex characters, safe as one path component. Generate it with the reservation; never derive it from a user, connection, file name, or provider reference. |
 | `ValidUploadID(id)` | Accepts exactly 32 lowercase hex characters. Path separators, `..`, uppercase, names, and other lengths are rejected. |
 | `ChunkCount(size)` | Zero for an empty file; otherwise `ceil(size / 8 MiB)`. Negative sizes are invalid. |
 | `ChunkLength(size, index)` | Exact length of a zero-based index. Every but the last is `MaxChunkBytes` (8 MiB); the last is the remainder. |
 | `Stage(ctx, StageChunkRequest)` | Writes one exact chunk, verifies length and SHA-256, then publishes atomically without replacement. Repeating identical bytes is idempotent; different bytes are a conflict. |
 | `Open(uploadID, index)` | Returns a published chunk for the worker. Does not re-hash; `Stage` verified the digest before publish. |
-| `CleanupTemps(uploadID, olderThan)` | Removes interrupted temporary files older than the cutoff. Never removes published chunks. |
+| `CleanupTemps(uploadID, olderThan)` | Removes interrupted temporary files older than the cutoff. Never removes published chunks and never traverses symlinked or non-private directories. |
 
 `StageChunkRequest` carries `UploadID`, pinned `SizeBytes`, zero-based `Index`,
 the expected `SHA256` (64 lowercase hex), and `Body`. `StagedChunk` reports
@@ -40,13 +41,44 @@ the expected `SHA256` (64 lowercase hex), and `Body`. `StagedChunk` reports
 <root>/<upload-id>/.tmp/chunk-*.part
 ```
 
-- The root is created with mode `0700`; upload and temp directories are created
-  or tightened to `0700`; chunk and temp files are `0600`.
+- Deployment creates the root with mode `0700` and makes the root's parent
+  directory entry durable. The spool refuses a missing, non-directory,
+  non-private, or symlinked root and never creates the root chain. Upload and
+  temp directories are created or tightened to `0700`; chunk and temp files are
+  `0600`.
 - The upload token is one validated path component. No user, connection, file,
   or provider name is ever part of a path.
 - Published chunk files are named only by decimal zero-based index.
 - Temporary files are always removed on success, framing failure, digest
   failure, read failure, filesystem failure, and any other return path.
+- All spool filesystem operations use an `os.Root` rooted at the verified root.
+  The root, upload directory, temp directory, and final chunk path are checked
+  with `Lstat` and rejected if they are symlinks or the wrong kind of entry;
+  they are not followed.
+
+## Durability and trust assumptions
+
+- The root must already exist on durable storage and be owned by the app user.
+  Its parent/ancestor directories are trusted: they must not be attacker-writable
+  or renameable, and their entries must already be durable. The spool verifies
+  the final root component (real directory, mode `0700`, not a symlink) and
+  opens it with `os.OpenRoot`; it also confirms with `os.SameFile` that the
+  opened handle is the directory it inspected. It does not verify ACLs or the
+  ownership of every ancestor.
+- When a new upload directory is created, the root directory is synced before
+  any chunk data is read. When a new `.tmp` directory is created, the upload
+  directory is synced before any chunk data is read. If either sync fails, the
+  spool attempts to remove the newly created empty directory and returns
+  `ErrChunkStorage`; when removal succeeds, a retry recreates and syncs it.
+- The upload and temp directories must be real directories with mode `0700`;
+  existing broader modes are tightened. Symlinked upload/temp directories are
+  rejected, not traversed.
+- A final chunk path must be a regular file. A symlink or other non-regular
+  entry at that path is rejected as `ErrChunkStorage` before the body is read.
+- `os.Root` confines path resolution to the root and blocks symlinks that escape
+  it, but deployment filesystem permissions remain the boundary against a
+  privileged local attacker who can replace trusted ancestors or mutate the root
+  after it is opened.
 
 ## Chunk framing
 
@@ -63,22 +95,34 @@ the expected `SHA256` (64 lowercase hex), and `Body`. `StagedChunk` reports
 ## Stage semantics and failures
 
 1. Validate the upload token, declared size, index, digest shape, and body.
-2. Create private upload/temp directories.
-3. Write the body to a unique temp file, enforcing the exact expected length.
-4. Hash the written bytes and require the exact expected SHA-256.
-5. Sync and close the temp file.
-6. Publish with `os.Link(temp, final)`, which is an atomic no-replace create on
+2. Reject a symlinked or non-regular final chunk path before reading the body.
+3. Ensure the upload and `.tmp` directories are real private directories. Sync the
+   root after creating the upload directory and sync the upload directory after
+   creating `.tmp`; attempt to remove the newly created directory and fail if
+   that sync fails.
+4. Write the body to a unique temp file, enforcing the exact expected length.
+5. Hash the written bytes and require the exact expected SHA-256.
+6. Sync and close the temp file.
+7. Publish with `Root.Link(temp, final)`, which is an atomic no-replace create on
    the same filesystem; an existing chunk is never overwritten.
-7. On `EEXIST`, read the existing regular file and compare its exact length and
-   digest. Identical content returns `AlreadyStaged`; different content returns
-   `ErrChunkConflict` and leaves the existing chunk untouched.
-8. Sync the upload directory after publish. A storage error after a successful
-   link leaves a complete chunk; retrying the same bytes is idempotent.
+8. On `EEXIST`, read the existing regular file and compare its exact length and
+   digest. Different content returns `ErrChunkConflict` and leaves the existing
+   chunk untouched. Identical content is an idempotent retry, but the upload
+   directory is synced again before success is reported.
+9. Sync the upload directory after a new publish. A storage error after a
+   successful link leaves a complete chunk; retrying the same bytes is
+   idempotent and re-syncs the publish directory.
 
 Temporary files are removed by `defer` on every exit path. A process killed
 mid-write can leave a `.tmp/chunk-*.part` file; `CleanupTemps` removes such files
 once they are older than the caller's cutoff. The cutoff must be longer than the
-maximum staging request deadline so a live write is not removed.
+maximum staging request deadline (30 seconds) plus clock skew, for example ten
+minutes, so a live write is not removed. A live regular file's mtime advances as
+it is written; a stalled writer longer than the cutoff remains the caller's
+risk, which is why the cutoff must include a generous margin. Cleanup refuses
+symlinked or non-private upload/temp directories, ignores symlink directory
+entries, removes only regular `chunk-*.part` files directly inside `.tmp`, and
+never touches `<index>.chunk` published files.
 
 ## Errors
 
@@ -89,7 +133,7 @@ maximum staging request deadline so a live write is not removed.
 | `ErrChunkDigest` | Body SHA-256 differs from the request | `422` or `400` |
 | `ErrChunkConflict` | This index is already published with different bytes | `409` |
 | `ErrChunkBody` | Body read failed or the client disconnected | `400`/client-abort; never retry the same bytes server-side |
-| `ErrChunkStorage` | Local filesystem failure; partial temp removed | `503` |
+| `ErrChunkStorage` | Local filesystem failure, untrusted/non-private directory, or symlinked spool path; partial temp removed | `503` |
 | `ErrChunkStorageFull` | Local filesystem reports exhaustion (`ENOSPC`/`EDQUOT`); also satisfies `errors.Is(err, ErrChunkStorage)` | `507` |
 | `ErrChunkNotFound` | `Open` for a chunk that is not published | Internal/worker; an incomplete intake is not ready |
 
@@ -171,8 +215,18 @@ not fall back to a provider write or a different spool root.
 ## Security and operational notes
 
 - The spool root must be private, off the public tree, and on a filesystem shared
-  by web and worker. The root itself is created `0700`; upload/temp directories
-  are tightened to `0700`; files are `0600`.
+  by web and worker. Deployment creates it as an app-owned real directory with
+  mode `0700` and makes its parent entry durable. The spool does not create the
+  root or ancestors, and it rejects a missing, non-private, non-directory, or
+  symlinked root. The root's ancestors are trusted not to be attacker-writable or
+  renameable; ACLs and ancestor ownership are deployment responsibilities.
+- Upload and temp directories are real `0700` directories. Symlinked root,
+  upload, `.tmp`, or final chunk paths are rejected with `ErrChunkStorage`; they
+  are never followed. Final chunks are always regular files.
+- `CleanupTemps` only traverses a real private `.tmp` directory, ignores symlink
+  entries, removes only regular `chunk-*.part` files directly inside it, and
+  never removes `<index>.chunk` published files. Its cutoff must exceed the
+  maximum staging request deadline plus clock skew; zero is rejected.
 - Upload tokens are unpredictable 128-bit values. The DB lookup must scope by
   owner; a valid-looking token alone is not authorization.
 - Staging is fail-closed: an overlong, short, unhashed, mis-hashed, conflicting,
@@ -184,7 +238,10 @@ not fall back to a provider write or a different spool root.
 
 DB-free, offline tests cover: 8 MiB geometry and no total cap; exact length and
 SHA-256; malformed tokens, indices, and digests; private modes and path
-traversal rejection; atomic no-replace conflict behavior; identical sequential
-and concurrent retries; differing concurrent content; local storage failures;
-interrupted body reads with temp cleanup; and stale-temp cleanup that leaves
-published chunks intact.
+traversal rejection; existing durable private-root requirements; root/upload/
+`.tmp`/final symlink rejection; directory sync ordering and failure at root,
+upload, publish, and identical-EEXIST retry points; atomic no-replace conflict
+behavior; identical sequential and concurrent retries; differing concurrent
+content; local storage failures; interrupted body reads with temp cleanup; and
+stale-temp cleanup that ignores non-temporary names, rejects broad/symlinked
+directories, and leaves published chunks intact.

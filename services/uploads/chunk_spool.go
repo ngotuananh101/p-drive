@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -43,9 +44,9 @@ var (
 	// file is removed before this is returned; a published chunk remains safe to
 	// retry.
 	ErrChunkStorage = errors.New("upload chunk storage is unavailable")
-	// ErrChunkStorageFull is ErrChunkStorage for a filesystem that reports
-	// exhaustion, so callers can report temporary storage exhaustion separately
-	// from provider limits.
+	// ErrChunkStorageFull is reported alongside ErrChunkStorage when the
+	// filesystem reports exhaustion, so callers can report temporary storage
+	// exhaustion separately from provider limits.
 	ErrChunkStorageFull = errors.New("upload chunk storage is exhausted")
 )
 
@@ -70,43 +71,80 @@ type StagedChunk struct {
 	AlreadyStaged bool
 }
 
-// ChunkSpool stores exact proxy-upload chunks in a private local directory. It
-// performs no database, HTTP, or provider work. See CHUNK_SPOOL.md for the
-// DB/HTTP integration contract.
+type chunkDirSync func(*os.Root, string) error
+
+// ChunkSpool stores exact proxy-upload chunks in a pre-existing private local
+// directory. It performs no database, HTTP, or provider work. See
+// CHUNK_SPOOL.md for the DB/HTTP integration contract.
 //
-// On disk, each upload owns one directory of complete, index-named chunk files.
+// The root must be a real, app-owned directory with mode 0700 whose parent
+// entries are already durable; the spool never creates the root or its
+// ancestors. All operations go through os.Root, and upload, temporary, and
+// final directories/files are checked for symlinks instead of being followed.
 // A chunk is written to a private temporary file, checked for exact length and
-// SHA-256, synced, then published with os.Link so an existing chunk is never
-// replaced. Identical concurrent retries therefore succeed and differing bytes
-// for the same index conflict.
+// SHA-256, synced, then published with Root.Link so an existing chunk is never
+// replaced. Identical concurrent retries succeed; differing bytes conflict.
 type ChunkSpool struct {
-	root string
+	root     *os.Root
+	rootPath string
+	sync     chunkDirSync
 }
 
-// NewChunkSpool creates the private spool root if needed. Callers must point it
-// at storage that is off the public tree and shared by the web and worker
-// processes.
+// NewChunkSpool opens an already-created private spool root. Deployment must
+// create the root, make it durable, and give it to the web and worker processes;
+// this function intentionally does not create the root or any ancestors.
 func NewChunkSpool(root string) (*ChunkSpool, error) {
-	root = strings.TrimSpace(root)
-	if root == "" {
+	if strings.TrimSpace(root) == "" {
 		return nil, fmt.Errorf("%w: spool root is required", ErrChunkStorage)
 	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, chunkStorageFailure(err)
 	}
-	if err := os.MkdirAll(absolute, 0o700); err != nil {
-		return nil, chunkStorageFailure(err)
+	info, err := os.Lstat(absolute)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: spool root must already exist", ErrChunkStorage)
 	}
-	info, err := os.Stat(absolute)
 	if err != nil {
 		return nil, chunkStorageFailure(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: spool root must not be a symlink", ErrChunkStorage)
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("%w: spool root is not a directory", ErrChunkStorage)
 	}
+	if info.Mode().Perm() != 0o700 {
+		return nil, fmt.Errorf("%w: spool root must have mode 0700", ErrChunkStorage)
+	}
+	handle, err := os.OpenRoot(absolute)
+	if err != nil {
+		return nil, chunkStorageFailure(err)
+	}
+	opened, err := handle.Lstat(".")
+	if err != nil {
+		handle.Close()
 
-	return &ChunkSpool{root: absolute}, nil
+		return nil, chunkStorageFailure(err)
+	}
+	if !opened.IsDir() || opened.Mode().Perm() != 0o700 || !os.SameFile(info, opened) {
+		handle.Close()
+
+		return nil, fmt.Errorf("%w: spool root changed while opening", ErrChunkStorage)
+	}
+
+	return &ChunkSpool{root: handle, rootPath: absolute, sync: syncRootedDir}, nil
+}
+
+// Close releases the root directory handle.
+func (s *ChunkSpool) Close() error {
+	if s == nil || s.root == nil {
+		return nil
+	}
+	err := s.root.Close()
+	s.root = nil
+
+	return err
 }
 
 // NewUploadID returns a 128-bit opaque spool token as lowercase hexadecimal.
@@ -164,7 +202,7 @@ func ChunkLength(sizeBytes, index int64) (int64, error) {
 // Repeating the same index and bytes returns AlreadyStaged; different bytes for
 // a published index return ErrChunkConflict.
 func (s *ChunkSpool) Stage(ctx context.Context, request StageChunkRequest) (StagedChunk, error) {
-	if s == nil || s.root == "" {
+	if s == nil || s.root == nil {
 		return StagedChunk{}, fmt.Errorf("%w: spool is not initialized", ErrChunkStorage)
 	}
 	if ctx == nil {
@@ -187,25 +225,50 @@ func (s *ChunkSpool) Stage(ctx context.Context, request StageChunkRequest) (Stag
 		return StagedChunk{}, err
 	}
 
-	uploadDir := s.uploadDir(request.UploadID)
-	tempDir := s.tempDir(request.UploadID)
-	if err := ensurePrivateDir(uploadDir); err != nil {
+	upload := uploadPath(request.UploadID)
+	temp := tempPath(request.UploadID)
+	final := chunkPath(request.UploadID, request.Index)
+	if err := s.rejectSymlinkedFinal(final); err != nil {
 		return StagedChunk{}, err
 	}
-	if err := ensurePrivateDir(tempDir); err != nil {
-		return StagedChunk{}, err
-	}
-	temp, err := os.CreateTemp(tempDir, "chunk-*.part")
+	created, err := s.ensurePrivateDir(upload)
 	if err != nil {
-		return StagedChunk{}, chunkStorageFailure(err)
+		return StagedChunk{}, err
 	}
-	tempName := temp.Name()
+	if created {
+		if err := s.syncDir("."); err != nil {
+			// The directory entry is not durable, so remove the empty directory
+			// and let a retry create and sync it again.
+			_ = s.root.Remove(upload)
+
+			return StagedChunk{}, chunkStorageFailure(err)
+		}
+	}
+	created, err = s.ensurePrivateDir(temp)
+	if err != nil {
+		return StagedChunk{}, err
+	}
+	if created {
+		if err := s.syncDir(upload); err != nil {
+			_ = s.root.Remove(temp)
+
+			return StagedChunk{}, chunkStorageFailure(err)
+		}
+	}
+	if err := s.rejectSymlinkedFinal(final); err != nil {
+		return StagedChunk{}, err
+	}
+
+	tempName, tempFile, err := s.createTemp(temp)
+	if err != nil {
+		return StagedChunk{}, err
+	}
 	closed := false
 	defer func() {
 		if !closed {
-			temp.Close()
+			tempFile.Close()
 		}
-		os.Remove(tempName)
+		_ = s.root.Remove(tempName)
 	}()
 
 	hasher := sha256.New()
@@ -220,7 +283,7 @@ func (s *ChunkSpool) Stage(ctx context.Context, request StageChunkRequest) (Stag
 			if written+int64(n) > length {
 				return StagedChunk{}, fmt.Errorf("%w: chunk %d is longer than %d bytes", ErrChunkLength, request.Index, length)
 			}
-			if err := writeFull(temp, buffer[:n]); err != nil {
+			if err := writeFull(tempFile, buffer[:n]); err != nil {
 				return StagedChunk{}, chunkStorageFailure(err)
 			}
 			hasher.Write(buffer[:n])
@@ -243,33 +306,39 @@ func (s *ChunkSpool) Stage(ctx context.Context, request StageChunkRequest) (Stag
 	if digest != request.SHA256 {
 		return StagedChunk{}, fmt.Errorf("%w: chunk %d digest is %s", ErrChunkDigest, request.Index, digest)
 	}
-	if err := temp.Sync(); err != nil {
+	if err := tempFile.Sync(); err != nil {
 		return StagedChunk{}, chunkStorageFailure(err)
 	}
-	if err := temp.Close(); err != nil {
+	if err := tempFile.Close(); err != nil {
 		closed = true
+
 		return StagedChunk{}, chunkStorageFailure(err)
 	}
 	closed = true
 
 	result := StagedChunk{UploadID: request.UploadID, Index: request.Index, Length: length, SHA256: request.SHA256}
-	finalPath := s.chunkPath(request.UploadID, request.Index)
-	if err := os.Link(tempName, finalPath); err != nil {
+	if err := s.root.Link(tempName, final); err != nil {
 		if !errors.Is(err, fs.ErrExist) {
 			return StagedChunk{}, chunkStorageFailure(err)
 		}
-		identical, verifyErr := verifyStagedChunk(finalPath, length, request.SHA256)
+		identical, verifyErr := verifyStagedChunk(s.root, final, length, request.SHA256)
 		if verifyErr != nil {
 			return StagedChunk{}, verifyErr
 		}
 		if !identical {
 			return StagedChunk{}, fmt.Errorf("%w: chunk %d already has different content", ErrChunkConflict, request.Index)
 		}
+		// The existing chunk is complete, but the publish directory may only
+		// just have become durable on a prior attempt. Sync it again before
+		// reporting the retry successful.
+		if err := s.syncDir(upload); err != nil {
+			return StagedChunk{}, chunkStorageFailure(err)
+		}
 		result.AlreadyStaged = true
 
 		return result, nil
 	}
-	if err := syncDir(uploadDir); err != nil {
+	if err := s.syncDir(upload); err != nil {
 		return StagedChunk{}, chunkStorageFailure(err)
 	}
 
@@ -280,24 +349,35 @@ func (s *ChunkSpool) Stage(ctx context.Context, request StageChunkRequest) (Stag
 // Stage verified the digest before publishing, and the worker may stream the
 // file directly. The caller must close the returned reader.
 func (s *ChunkSpool) Open(uploadID string, index int64) (io.ReadCloser, error) {
-	if s == nil || s.root == "" {
+	if s == nil || s.root == nil {
 		return nil, fmt.Errorf("%w: spool is not initialized", ErrChunkStorage)
 	}
 	if !ValidUploadID(uploadID) || index < 0 {
 		return nil, fmt.Errorf("%w: chunk reference is malformed", ErrInvalidChunk)
 	}
-	path := s.chunkPath(uploadID, index)
-	info, err := os.Lstat(path)
+	upload := uploadPath(uploadID)
+	info, err := s.root.Lstat(upload)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrChunkNotFound
 	}
 	if err != nil {
 		return nil, chunkStorageFailure(err)
 	}
-	if !info.Mode().IsRegular() {
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return nil, fmt.Errorf("%w: upload directory is not private and trusted", ErrChunkStorage)
+	}
+	name := chunkPath(uploadID, index)
+	info, err = s.root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrChunkNotFound
+	}
+	if err != nil {
+		return nil, chunkStorageFailure(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: staged chunk is not a regular file", ErrChunkStorage)
 	}
-	file, err := os.Open(path)
+	file, err := s.root.Open(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrChunkNotFound
 	}
@@ -310,10 +390,11 @@ func (s *ChunkSpool) Open(uploadID string, index int64) (io.ReadCloser, error) {
 
 // CleanupTemps removes interrupted temporary files older than the caller's
 // cutoff. It never removes published chunks or recent temporary files that a
-// live request may still be writing. Callers should use a grace period longer
-// than the maximum staged request deadline.
+// live request may still be writing. It refuses symlinked or non-private upload
+// and temporary directories rather than traversing them. Callers should use a
+// cutoff longer than the maximum staged request deadline plus clock skew.
 func (s *ChunkSpool) CleanupTemps(uploadID string, olderThan time.Time) (int, error) {
-	if s == nil || s.root == "" {
+	if s == nil || s.root == nil {
 		return 0, fmt.Errorf("%w: spool is not initialized", ErrChunkStorage)
 	}
 	if !ValidUploadID(uploadID) {
@@ -322,27 +403,58 @@ func (s *ChunkSpool) CleanupTemps(uploadID string, olderThan time.Time) (int, er
 	if olderThan.IsZero() {
 		return 0, fmt.Errorf("%w: cleanup cutoff is required", ErrInvalidChunk)
 	}
-	dir := s.tempDir(uploadID)
-	entries, err := os.ReadDir(dir)
+	upload := uploadPath(uploadID)
+	info, err := s.root.Lstat(upload)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, chunkStorageFailure(err)
 	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return 0, fmt.Errorf("%w: upload directory is not private and trusted", ErrChunkStorage)
+	}
+	temp := tempPath(uploadID)
+	info, err = s.root.Lstat(temp)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, chunkStorageFailure(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return 0, fmt.Errorf("%w: temporary directory is not private and trusted", ErrChunkStorage)
+	}
+	dir, err := s.root.Open(temp)
+	if err != nil {
+		return 0, chunkStorageFailure(err)
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return 0, chunkStorageFailure(err)
+	}
 	removed := 0
 	for _, entry := range entries {
-		info, err := entry.Info()
+		name := entry.Name()
+		if !strings.HasPrefix(name, "chunk-") || !strings.HasSuffix(name, ".part") {
+			continue
+		}
+		relative := path.Join(temp, name)
+		info, err := s.root.Lstat(relative)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return removed, chunkStorageFailure(err)
 		}
-		if !info.Mode().IsRegular() || !info.ModTime().Before(olderThan) {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+		if !info.ModTime().Before(olderThan) {
+			continue
+		}
+		if err := s.root.Remove(relative); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
@@ -355,8 +467,92 @@ func (s *ChunkSpool) CleanupTemps(uploadID string, olderThan time.Time) (int, er
 	return removed, nil
 }
 
+func (s *ChunkSpool) ensurePrivateDir(name string) (bool, error) {
+	for range 8 {
+		info, err := s.root.Lstat(name)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return false, fmt.Errorf("%w: spool directory is not a real directory", ErrChunkStorage)
+			}
+			if info.Mode().Perm() != 0o700 {
+				if err := s.root.Chmod(name, 0o700); err != nil {
+					return false, chunkStorageFailure(err)
+				}
+			}
+
+			return false, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, chunkStorageFailure(err)
+		}
+		if err := s.root.Mkdir(name, 0o700); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				continue
+			}
+
+			return false, chunkStorageFailure(err)
+		}
+		if err := s.root.Chmod(name, 0o700); err != nil {
+			return false, chunkStorageFailure(err)
+		}
+
+		return true, nil
+	}
+
+	return false, fmt.Errorf("%w: could not create a private spool directory", ErrChunkStorage)
+}
+
+func (s *ChunkSpool) rejectSymlinkedFinal(name string) error {
+	info, err := s.root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return chunkStorageFailure(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: staged chunk path is not a regular file", ErrChunkStorage)
+	}
+
+	return nil
+}
+
+func (s *ChunkSpool) createTemp(dir string) (string, *os.File, error) {
+	for range 16 {
+		name, err := chunkTempPath(dir)
+		if err != nil {
+			return "", nil, chunkStorageFailure(err)
+		}
+		file, err := s.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", nil, chunkStorageFailure(err)
+		}
+		if err := file.Chmod(0o600); err != nil {
+			file.Close()
+			_ = s.root.Remove(name)
+
+			return "", nil, chunkStorageFailure(err)
+		}
+
+		return name, file, nil
+	}
+
+	return "", nil, fmt.Errorf("%w: could not allocate a temporary chunk file", ErrChunkStorage)
+}
+
+func (s *ChunkSpool) syncDir(name string) error {
+	if s.sync == nil {
+		return syncRootedDir(s.root, name)
+	}
+
+	return s.sync(s.root, name)
+}
+
 func (s *ChunkSpool) uploadDir(uploadID string) string {
-	return filepath.Join(s.root, uploadID)
+	return filepath.Join(s.rootPath, uploadID)
 }
 
 func (s *ChunkSpool) tempDir(uploadID string) string {
@@ -367,15 +563,39 @@ func (s *ChunkSpool) chunkPath(uploadID string, index int64) string {
 	return filepath.Join(s.uploadDir(uploadID), strconv.FormatInt(index, 10)+".chunk")
 }
 
-func verifyStagedChunk(path string, length int64, digest string) (bool, error) {
-	info, err := os.Lstat(path)
+func uploadPath(uploadID string) string {
+	return uploadID
+}
+
+func tempPath(uploadID string) string {
+	return path.Join(uploadID, ".tmp")
+}
+
+func chunkPath(uploadID string, index int64) string {
+	return path.Join(uploadID, strconv.FormatInt(index, 10)+".chunk")
+}
+
+func chunkTempPath(dir string) (string, error) {
+	value := make([]byte, 16)
+	if _, err := rand.Read(value); err != nil {
+		return "", err
+	}
+
+	return path.Join(dir, "chunk-"+hex.EncodeToString(value)+".part"), nil
+}
+
+func verifyStagedChunk(root *os.Root, name string, length int64, digest string) (bool, error) {
+	info, err := root.Lstat(name)
 	if err != nil {
 		return false, chunkStorageFailure(err)
 	}
-	if !info.Mode().IsRegular() || info.Size() != length {
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: staged chunk is not a regular file", ErrChunkStorage)
+	}
+	if info.Size() != length {
 		return false, nil
 	}
-	file, err := os.Open(path)
+	file, err := root.Open(name)
 	if err != nil {
 		return false, chunkStorageFailure(err)
 	}
@@ -400,28 +620,14 @@ func writeFull(file *os.File, data []byte) error {
 	return nil
 }
 
-func syncDir(path string) error {
-	dir, err := os.Open(path)
+func syncRootedDir(root *os.Root, name string) error {
+	dir, err := root.Open(name)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
 
 	return dir.Sync()
-}
-
-// ensurePrivateDir creates one spool directory and tightens an existing one so
-// the web and worker share private staging even if a previous version or umask
-// created it with broader permissions.
-func ensurePrivateDir(path string) error {
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		return chunkStorageFailure(err)
-	}
-	if err := os.Chmod(path, 0o700); err != nil {
-		return chunkStorageFailure(err)
-	}
-
-	return nil
 }
 
 func isLowerHex(value string, length int) bool {
