@@ -85,7 +85,7 @@ func (g RawUploadGuard) Handle(r *web.Request, next web.Next) *web.Response {
 	if g.Resolve == nil {
 		return web.Fail(errors.New("raw upload guard: no connection resolver"))
 	}
-	_, err = g.Resolve(r, userID, connectionID)
+	destination, err := g.Resolve(r, userID, connectionID)
 	switch {
 	case errors.Is(err, ErrRawUploadNotFound):
 		return web.Abort(http.StatusNotFound)
@@ -94,16 +94,24 @@ func (g RawUploadGuard) Handle(r *web.Request, next web.Next) *web.Response {
 	case err != nil:
 		return web.Fail(err)
 	}
-	// A declared length must still fit the provider object ceiling. A stored
-	// legacy max_upload_bytes value is inert data and no longer caps a request.
-	if r.ContentLength > cloudstorage.MaxUploadObjectBytes {
-		return web.Abortf(http.StatusRequestEntityTooLarge, "The file is larger than the provider object limit.")
-	}
 	// Raise only the non-multipart cap, and only after auth and media-type
 	// validation, so CSRF's pre-auth parse of JSON/multipart keeps the static
-	// 2 MiB/16 MiB limits. The value is always finite, never web.NoLimit.
+	// 2 MiB/16 MiB limits.
 	limits := r.Limits()
-	limits.Body = cloudstorage.MaxUploadObjectBytes
+	if destination.Provider == "s3" {
+		// The S3-compatible transport has a real object ceiling, so reject an
+		// oversized declared length before reading the body. A stored legacy
+		// max_upload_bytes value is inert data and never caps a request.
+		if r.ContentLength > cloudstorage.MaxUploadObjectBytes {
+			return web.Abortf(http.StatusRequestEntityTooLarge, "The file is larger than the S3 object limit.")
+		}
+		limits.Body = cloudstorage.MaxUploadObjectBytes
+	} else {
+		// Other providers are bounded by their own adapter and transport limits,
+		// not by a shared pDrive total-size cap. Admit the declared length and let
+		// the transport validate the reserved size as it reads the stream.
+		limits.Body = r.ContentLength
+	}
 	r.SetLimits(limits)
 
 	return next(r)

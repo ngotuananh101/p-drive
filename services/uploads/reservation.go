@@ -360,8 +360,8 @@ func validateReserveCommand(cmd ReserveCommand) (ReserveCommand, PartPlan, error
 	if len(cmd.Name) > MaxNameBytes {
 		return ReserveCommand{}, PartPlan{}, invalid("file name is too long")
 	}
-	if cmd.SizeBytes < 0 || cmd.SizeBytes > cloudstorage.MaxUploadObjectBytes {
-		return ReserveCommand{}, PartPlan{}, invalid("file size is outside the provider object limit")
+	if cmd.SizeBytes < 0 {
+		return ReserveCommand{}, PartPlan{}, invalid("file size cannot be negative")
 	}
 	contentType, err := normalizeContentType(cmd.ContentType)
 	if err != nil {
@@ -385,6 +385,17 @@ func validateReserveCommand(cmd ReserveCommand) (ReserveCommand, PartPlan, error
 		}
 	}
 	return cmd, plan, nil
+}
+
+// validateProviderSize applies the S3-compatible object ceiling to the provider
+// snapshot read under the connection lock. Other providers are bounded by their
+// own adapter and transport limits, never by a shared pDrive size cap.
+func validateProviderSize(provider string, size int64) error {
+	if provider == "s3" && size > cloudstorage.MaxUploadObjectBytes {
+		return invalid("file size is outside the S3 object limit")
+	}
+
+	return nil
 }
 
 func invalid(message string) error {

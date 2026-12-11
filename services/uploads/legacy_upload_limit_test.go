@@ -42,13 +42,52 @@ func TestReserveIgnoresLegacyConnectionUploadLimit(t *testing.T) {
 	}
 }
 
-func TestReserveStillAppliesTheProviderObjectCeiling(t *testing.T) {
+func TestReserveAcceptsS3SizeAtTheProviderObjectCeiling(t *testing.T) {
 	f := newFixture(t)
-	f.store.connection.Settings = `{"max_upload_bytes":10}`
+
+	reservation, err := f.reserve(ReserveCommand{
+		Transport: TransportProxy, Name: "at-ceiling.bin", SizeBytes: cloudstorage.MaxUploadObjectBytes,
+		ContentType: "application/octet-stream", IdempotencyKey: f.nextKey(),
+	})
+	if err != nil {
+		t.Fatalf("Reserve() error = %v, want the exact S3 object ceiling accepted", err)
+	}
+	if reservation.SizeBytes != cloudstorage.MaxUploadObjectBytes {
+		t.Fatalf("reservation size = %d, want %d", reservation.SizeBytes, cloudstorage.MaxUploadObjectBytes)
+	}
+}
+
+func TestReserveRejectsS3SizeOverTheProviderObjectCeiling(t *testing.T) {
+	f := newFixture(t)
 
 	_, err := f.reserve(ReserveCommand{
 		Transport: TransportProxy, Name: "too-large.bin", SizeBytes: cloudstorage.MaxUploadObjectBytes + 1,
 		ContentType: "application/octet-stream", IdempotencyKey: f.nextKey(),
 	})
 	requireError(t, err, ErrInvalidReservation)
+	if f.store.count() != 0 {
+		t.Fatal("an over-ceiling S3 upload must not create a reservation")
+	}
+}
+
+// Other providers do not share the S3-compatible object ceiling. Their own
+// adapter and transport bounds decide whether a declared size can be uploaded.
+func TestReserveDoesNotApplyTheS3CeilingToOtherProviders(t *testing.T) {
+	for _, provider := range []string{"google", "dropbox", "onedrive"} {
+		t.Run(provider, func(t *testing.T) {
+			f := newFixture(t)
+			f.store.connection.Provider = provider
+
+			reservation, err := f.reserve(ReserveCommand{
+				Transport: TransportProxy, Name: "large.bin", SizeBytes: cloudstorage.MaxUploadObjectBytes + 1,
+				ContentType: "application/octet-stream", IdempotencyKey: f.nextKey(),
+			})
+			if err != nil {
+				t.Fatalf("Reserve() error = %v, want no shared pDrive size ceiling for %s", err, provider)
+			}
+			if reservation.SizeBytes != cloudstorage.MaxUploadObjectBytes+1 {
+				t.Fatalf("reservation size = %d, want the declared size", reservation.SizeBytes)
+			}
+		})
+	}
 }

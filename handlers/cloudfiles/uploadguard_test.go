@@ -188,6 +188,53 @@ func TestRawUploadGuardRejectsOverLimitBeforeReadingTheBody(t *testing.T) {
 	}
 }
 
+func TestRawUploadGuardAcceptsDeclaredLengthAtTheS3ObjectCeiling(t *testing.T) {
+	probe := &rawUploadProbe{}
+	source := newCountingBody("payload")
+	client := newRawUploadStack(t,
+		func() *models.User { return &models.User{ID: 7} },
+		rawUploadResolver(RawUploadDestination{Provider: "s3"}, nil),
+		2,
+		probe.handler(source),
+	)
+
+	response := client.Do(newRawUploadRequest("application/octet-stream", source, cloudstorage.MaxUploadObjectBytes))
+
+	if response.Status != http.StatusNoContent {
+		t.Fatalf("status = %d body = %s, want the exact S3 object ceiling accepted", response.Status, response.Body)
+	}
+	if got := probe.bytes.Load(); got != 7 {
+		t.Fatalf("handler read %d bytes, want 7", got)
+	}
+	if got := probe.bodyLimit.Load(); got != cloudstorage.MaxUploadObjectBytes {
+		t.Fatalf("effective Body limit = %d, want the S3 object ceiling %d", got, cloudstorage.MaxUploadObjectBytes)
+	}
+}
+
+func TestRawUploadGuardDoesNotApplyTheS3CeilingToOtherProviders(t *testing.T) {
+	declared := cloudstorage.MaxUploadObjectBytes + 1
+	probe := &rawUploadProbe{}
+	source := newCountingBody("payload")
+	client := newRawUploadStack(t,
+		func() *models.User { return &models.User{ID: 7} },
+		rawUploadResolver(RawUploadDestination{Provider: "google"}, nil),
+		2,
+		probe.handler(source),
+	)
+
+	response := client.Do(newRawUploadRequest("application/octet-stream", source, declared))
+
+	if response.Status != http.StatusNoContent {
+		t.Fatalf("status = %d body = %s, want no shared pDrive ceiling for a non-S3 provider", response.Status, response.Body)
+	}
+	if got := probe.calls.Load(); got != 1 {
+		t.Fatalf("handler calls = %d, want 1", got)
+	}
+	if got := probe.bodyLimit.Load(); got != declared {
+		t.Fatalf("effective Body limit = %d, want the declared length %d", got, declared)
+	}
+}
+
 func TestRawUploadGuardRejectsUnknownOrChunkedLengths(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
@@ -230,7 +277,7 @@ func TestRawUploadGuardAcceptsZeroLengthFile(t *testing.T) {
 	probe := &rawUploadProbe{}
 	client := newRawUploadStack(t,
 		func() *models.User { return &models.User{ID: 7} },
-		rawUploadResolver(RawUploadDestination{Settings: `{"max_upload_bytes":10}`}, nil),
+		rawUploadResolver(RawUploadDestination{Provider: "s3", Settings: `{"max_upload_bytes":10}`}, nil),
 		2,
 		probe.handler(nil),
 	)

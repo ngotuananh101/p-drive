@@ -33,8 +33,9 @@ func NewService(store Store) *Service {
 // work blocks a new reservation, and a pending row for the same destination
 // blocks a different idempotency key.
 //
-// A new upload is bounded only by the provider object ceiling and the
-// transport's own limits. A legacy max_upload_bytes value in the connection
+// An S3 upload is bounded by the S3-compatible object ceiling; other providers
+// are bounded by their own adapter and transport limits, never by a shared
+// pDrive total-size cap. A legacy max_upload_bytes value in the connection
 // settings is inert data and must not reject a request; a replay returns the
 // original row without re-reading the settings as a policy.
 func (s *Service) Reserve(ctx context.Context, command ReserveCommand) (Reservation, error) {
@@ -48,6 +49,9 @@ func (s *Service) Reserve(ctx context.Context, command ReserveCommand) (Reservat
 		connection := tx.Connection()
 		if connection.Status != "active" {
 			return ErrConnectionInactive
+		}
+		if err := validateProviderSize(connection.Provider, command.SizeBytes); err != nil {
+			return err
 		}
 		if command.Transport == TransportMultipart {
 			if connection.Provider != "s3" {
