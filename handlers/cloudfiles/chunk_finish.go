@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.laravel.com/date"
+	"go.laravel.com/db"
 	"go.laravel.com/web"
 
 	"app/models"
@@ -24,10 +25,21 @@ type ChunkFinish struct {
 	store        uploads.ChunkIntakeStore
 	reservations ChunkReservationResolver
 	now          func(context.Context) time.Time
+	// transactions runs one unit of work in the caller's transaction. It is a
+	// field so tests can run the same work without a database; production always
+	// uses db.TransactionValue.
+	transactions func(context.Context, func(context.Context) (*web.Response, error)) (*web.Response, error)
 }
 
 func NewChunkFinish(store uploads.ChunkIntakeStore, reservations ChunkReservationResolver) *ChunkFinish {
-	return &ChunkFinish{store: store, reservations: reservations, now: date.Now}
+	return &ChunkFinish{
+		store:        store,
+		reservations: reservations,
+		now:          date.Now,
+		transactions: func(ctx context.Context, work func(context.Context) (*web.Response, error)) (*web.Response, error) {
+			return db.TransactionValue(ctx, work)
+		},
+	}
 }
 
 type chunkFinishView struct {
@@ -59,43 +71,62 @@ func (h *ChunkFinish) Finish(r *web.Request) *web.Response {
 	}
 	now := h.now(r).UTC()
 
-	// The record may be saved by a concurrent finisher between Load and Save.
-	// Retry the compare-and-set a bounded number of times; a repeat sees queued
-	// and returns the same handoff.
-	for range 3 {
-		record, ok, err := h.store.Load(r, reservation.UserID, reservation.ConnectionID, reservation.ID)
-		if err != nil {
-			return chunkIntakeFailure(err)
-		}
-		if !ok || !chunkIntakeRecordMatches(record, reservation) {
-			return chunkIntakeFailure(uploads.ErrReservationNotFound)
-		}
-		switch record.Status {
-		case uploads.ChunkIntakeReceiving:
-			if err := chunkIntakeReservationError(reservation, now); err != nil {
-				return chunkIntakeFailure(err)
+	// The record is read and written inside the caller's transaction so the
+	// store's row lock stays effective while the pinned reservation is checked.
+	// A concurrent finisher still loses the compare-and-set; retry it a bounded
+	// number of times, and let a repeat that sees queued return the same handoff.
+	response, err := h.transact(r, func(ctx context.Context) (*web.Response, error) {
+		for range 3 {
+			record, ok, err := h.store.Load(ctx, reservation.UserID, reservation.ConnectionID, reservation.ID)
+			if err != nil {
+				return nil, err
 			}
-		case uploads.ChunkIntakeQueued:
-			// Already handed off: a repeated finish must not bump the revision,
-			// because that would invalidate a worker's claim compare-and-set.
-			return uploadResponse(chunkFinishView{Status: string(record.Status)})
-		default:
-			return chunkIntakeStatusFailure(record.Status)
-		}
-		finished, err := record.FinishIntake(now)
-		if err != nil {
-			return chunkIntakeFailure(err)
-		}
-		if err := h.store.Save(r, finished); err != nil {
-			if errors.Is(err, uploads.ErrChunkIntakeRevision) {
-				continue
+			if !ok || !chunkIntakeRecordMatches(record, reservation) {
+				return chunkIntakeFailure(uploads.ErrReservationNotFound), nil
+			}
+			switch record.Status {
+			case uploads.ChunkIntakeReceiving:
+				if err := chunkIntakeReservationError(reservation, now); err != nil {
+					return chunkIntakeFailure(err), nil
+				}
+			case uploads.ChunkIntakeQueued:
+				// Already handed off: a repeated finish must not bump the revision,
+				// because that would invalidate a worker's claim compare-and-set.
+				return uploadResponse(chunkFinishView{Status: string(record.Status)}), nil
+			default:
+				return chunkIntakeStatusFailure(record.Status), nil
+			}
+			finished, err := record.FinishIntake(now)
+			if err != nil {
+				return chunkIntakeFailure(err), nil
+			}
+			if err := h.store.Save(ctx, finished); err != nil {
+				if errors.Is(err, uploads.ErrChunkIntakeRevision) {
+					continue
+				}
+
+				return nil, err
 			}
 
-			return chunkIntakeFailure(err)
+			return uploadResponse(chunkFinishView{Status: string(finished.Status)}), nil
 		}
-		return uploadResponse(chunkFinishView{Status: string(finished.Status)})
+
+		return chunkIntakeFailure(uploads.ErrChunkIntakeRevision), nil
+	})
+	if err != nil {
+		return chunkIntakeFailure(err)
 	}
-	return chunkIntakeFailure(uploads.ErrChunkIntakeRevision)
+
+	return response
+}
+
+// transact runs the finish work in the caller's transaction.
+func (h *ChunkFinish) transact(ctx context.Context, work func(context.Context) (*web.Response, error)) (*web.Response, error) {
+	if h.transactions == nil {
+		return db.TransactionValue(ctx, work)
+	}
+
+	return h.transactions(ctx, work)
 }
 
 // Status reports the durable status view of one owned chunk intake. It is

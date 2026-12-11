@@ -203,6 +203,10 @@ func newChunkFinishTestClient(t *testing.T, store uploads.ChunkIntakeStore, rese
 
 	finish := NewChunkFinish(store, reservations)
 	finish.now = func(context.Context) time.Time { return chunkFinishNow }
+	// No test database: run the same work without a real transaction.
+	finish.transactions = func(ctx context.Context, work func(context.Context) (*web.Response, error)) (*web.Response, error) {
+		return work(ctx)
+	}
 
 	router := routing.New()
 	group := router.JSON().Middleware(
