@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,5 +123,64 @@ func TestChunkIngressRouteRunsAuthenticationWhenWired(t *testing.T) {
 
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d body = %s, want the inherited auth guard's 401", recorder.Code, recorder.Body)
+	}
+}
+
+// TestChunkModeMountsReserveAndCancelWithoutUploadTransports keeps the chunk
+// flow startable: reserve and cancel do not need a provider transport, while
+// parts, finalize, and the raw body route still do.
+func TestChunkModeMountsReserveAndCancelWithoutUploadTransports(t *testing.T) {
+	t.Cleanup(func() {
+		UseChunkFinish(nil)
+		UseUploadTransports(nil)
+	})
+	for _, tt := range []struct {
+		name  string
+		chunk bool
+	}{
+		{name: "chunk intake enabled", chunk: true},
+		{name: "chunk intake disabled"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			UseUploadTransports(nil)
+			UseChunkFinish(nil)
+			if tt.chunk {
+				UseChunkFinish(cloudfiles.NewChunkFinish(inertChunkFinishStore{}, inertChunkReservations{}))
+			}
+			router := routing.New()
+			cloudRoutes(router)
+
+			found := map[string][]string{}
+			for _, route := range router.Routes() {
+				switch route.Name {
+				case "clouds.items.uploads.store", "clouds.items.uploads.cancel",
+					"clouds.items.uploads.parts", "clouds.items.uploads.finalize", "clouds.items.uploads.body":
+					found[route.Name] = route.Methods
+				}
+			}
+
+			chunkOnly := map[string]string{
+				"clouds.items.uploads.store":  http.MethodPost,
+				"clouds.items.uploads.cancel": http.MethodDelete,
+			}
+			for name, method := range chunkOnly {
+				methods, mounted := found[name]
+				if !tt.chunk {
+					if mounted {
+						t.Fatalf("%s mounted without the chunk intake: %v", name, methods)
+					}
+
+					continue
+				}
+				if !slices.Equal(methods, []string{method}) {
+					t.Fatalf("%s methods = %v, want %s", name, methods, method)
+				}
+			}
+			for _, name := range []string{"clouds.items.uploads.parts", "clouds.items.uploads.finalize", "clouds.items.uploads.body"} {
+				if methods, mounted := found[name]; mounted {
+					t.Fatalf("%s mounted without a provider transport: %v", name, methods)
+				}
+			}
+		})
 	}
 }

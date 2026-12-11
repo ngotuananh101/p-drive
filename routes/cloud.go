@@ -13,8 +13,8 @@ import (
 )
 
 // uploadTransports is the integration seam for the concrete provider adapters.
-// It stays nil in this slice, so no upload route is registered until the
-// reviewed stream transport and multipart client are wired.
+// It stays nil in this slice. Reserve and cancel still mount when the chunk
+// intake is enabled; only parts, finalize, and the raw body need a transport.
 var uploadTransports cloudfiles.UploadTransportProvider
 
 // chunkIngress is the integration seam for the durable chunk reservation
@@ -97,16 +97,26 @@ func registerChunkIngress(clouds *routing.Router) {
 }
 
 func registerUploadRoutes(clouds *routing.Router) {
-	if uploadTransports == nil {
+	// Reserve and cancel are mounted whenever the chunk intake is enabled, even
+	// without provider transports: a proxy reservation is staged locally and
+	// transferred by the worker, so the browser can start chunking. Parts,
+	// finalize, and the raw body still need a concrete provider transport.
+	if chunkFinish == nil && uploadTransports == nil {
 		return
 	}
 	handlers := cloudfiles.NewUploadHandlers(uploads.NewService(uploads.NewPostgresStore()), cloudfiles.NewDBUploadReader(), uploadTransports)
+	if chunkFinish != nil {
+		handlers.UseChunkIntake(uploads.NewPostgresChunkIntakeStore())
+	}
 	jsonLimit := web.Limits{Body: 16 << 10}
 	clouds.Post("/clouds/{connection}/items/uploads", handlers.Reserve).Limits(jsonLimit).Name("clouds.items.uploads.store")
+	clouds.Delete("/clouds/{connection}/items/uploads/{upload}", handlers.Cancel).Name("clouds.items.uploads.cancel")
+	if uploadTransports == nil {
+		return
+	}
 	clouds.Post("/clouds/{connection}/items/uploads/{upload}/parts", handlers.SignPart).Limits(jsonLimit).Name("clouds.items.uploads.parts")
 	clouds.Post("/clouds/{connection}/items/uploads/{upload}/finalize", handlers.Finalize).Limits(web.Limits{Body: 16 << 20}).Name("clouds.items.uploads.finalize")
 	clouds.Post("/clouds/{connection}/items/uploads/{upload}/content", handlers.Body).
 		Middleware(cloudfiles.NewRawUploadGuard(cloudfiles.NewDBRawUploadResolver(), cloudfiles.DefaultRawUploadConcurrency)).
 		Name("clouds.items.uploads.body")
-	clouds.Delete("/clouds/{connection}/items/uploads/{upload}", handlers.Cancel).Name("clouds.items.uploads.cancel")
 }
