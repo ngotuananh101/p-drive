@@ -785,10 +785,85 @@ func TestStageSyncsParentDirectoryEntriesInOrder(t *testing.T) {
 	if _, err := spool.Stage(context.Background(), request); err != nil {
 		t.Fatalf("retry Stage() error = %v", err)
 	}
-	requireSyncCalls(t, recorder.calls, []string{".", id, id, id})
+	requireSyncCalls(t, recorder.calls, []string{".", id, id, ".", id})
 }
 
-func TestStageStopsOnRootSyncFailureBeforeTempFile(t *testing.T) {
+func TestStageConcurrentRootSyncIsNotGatedByMkdirWinner(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	data := []byte("concurrent")
+	var (
+		mu        sync.Mutex
+		rootSyncs int
+		release   = make(chan struct{})
+	)
+	spool.sync = func(root *os.Root, name string) error {
+		if name != "." {
+			return syncRootedDir(root, name)
+		}
+		mu.Lock()
+		rootSyncs++
+		if rootSyncs == 2 {
+			close(release)
+		}
+		mu.Unlock()
+		select {
+		case <-release:
+			return syncRootedDir(root, name)
+		case <-time.After(5 * time.Second):
+			return errors.New("root sync was skipped by a concurrent Stage")
+		}
+	}
+
+	type outcome struct {
+		result StagedChunk
+		err    error
+	}
+	outcomes := make(chan outcome, 2)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			result, err := spool.Stage(context.Background(), StageChunkRequest{
+				UploadID: id, SizeBytes: int64(len(data)), Index: 0, SHA256: sha256Hex(data), Body: bytes.NewReader(data),
+			})
+			outcomes <- outcome{result: result, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(outcomes)
+
+	mu.Lock()
+	gotRootSyncs := rootSyncs
+	mu.Unlock()
+	if gotRootSyncs != 2 {
+		t.Fatalf("root sync count = %d, want both concurrent Stages to sync the root", gotRootSyncs)
+	}
+	successes := 0
+	alreadyStaged := 0
+	for outcome := range outcomes {
+		if outcome.err != nil {
+			t.Errorf("concurrent Stage() error = %v", outcome.err)
+			continue
+		}
+		successes++
+		if outcome.result.AlreadyStaged {
+			alreadyStaged++
+		}
+	}
+	if successes != 2 {
+		t.Fatalf("concurrent Stage successes = %d, want 2", successes)
+	}
+	if alreadyStaged != 1 {
+		t.Fatalf("AlreadyStaged results = %d, want 1", alreadyStaged)
+	}
+}
+
+func TestStageRootSyncFailureLeavesUploadDirectoryForRetry(t *testing.T) {
 	spool := newTestChunkSpool(t)
 	id := mustUploadID(t)
 	recorder := &syncRecorder{failAt: 1, err: errTestSync}
@@ -807,8 +882,50 @@ func TestStageStopsOnRootSyncFailureBeforeTempFile(t *testing.T) {
 	}
 	requireNoChunk(t, spool, id, 0)
 	requireNoTemps(t, spool, id)
-	if _, err := os.Stat(spool.uploadDir(id)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("upload dir was not removed after root sync failure: %v", err)
+	if info, err := os.Stat(spool.uploadDir(id)); err != nil || !info.IsDir() {
+		t.Fatalf("upload directory was not left for retry after root sync failure: %v", err)
+	}
+
+	retryRecorder := &syncRecorder{}
+	spool.sync = retryRecorder.sync
+	result, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: 7, Index: 0, SHA256: sha256Hex([]byte("durable")), Body: bytes.NewReader([]byte("durable")),
+	})
+	if err != nil {
+		t.Fatalf("retry Stage() error = %v", err)
+	}
+	if result.AlreadyStaged {
+		t.Fatal("retry of an unpublished chunk reported AlreadyStaged")
+	}
+	requireSyncCalls(t, retryRecorder.calls, []string{".", id, id})
+}
+
+func TestStageSyncsRootForAlreadyPresentUploadDirectory(t *testing.T) {
+	spool := newTestChunkSpool(t)
+	id := mustUploadID(t)
+	if err := os.Mkdir(spool.uploadDir(id), 0o700); err != nil {
+		t.Fatalf("create upload dir: %v", err)
+	}
+	if err := os.Chmod(spool.uploadDir(id), 0o700); err != nil {
+		t.Fatalf("make upload dir private: %v", err)
+	}
+	recorder := &syncRecorder{failAt: 1, err: errTestSync}
+	spool.sync = recorder.sync
+	body := &readCounter{reader: bytes.NewReader([]byte("durable"))}
+	_, err := spool.Stage(context.Background(), StageChunkRequest{
+		UploadID: id, SizeBytes: 7, Index: 0, SHA256: sha256Hex([]byte("durable")), Body: body,
+	})
+	if !errors.Is(err, ErrChunkStorage) {
+		t.Fatalf("Stage() error = %v, want storage unavailable", err)
+	}
+	requireSyncCalls(t, recorder.calls, []string{"."})
+	if body.reads != 0 {
+		t.Fatalf("body read %d times after root sync failure, want 0", body.reads)
+	}
+	requireNoChunk(t, spool, id, 0)
+	requireNoTemps(t, spool, id)
+	if info, err := os.Stat(spool.uploadDir(id)); err != nil || !info.IsDir() {
+		t.Fatalf("already-present upload directory was removed: %v", err)
 	}
 }
 
@@ -831,8 +948,8 @@ func TestStageStopsOnUploadDirSyncFailureBeforeBody(t *testing.T) {
 	}
 	requireNoChunk(t, spool, id, 0)
 	requireNoTemps(t, spool, id)
-	if _, err := os.Stat(spool.tempDir(id)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("temp dir was not removed after upload dir sync failure: %v", err)
+	if info, err := os.Stat(spool.tempDir(id)); err != nil || !info.IsDir() {
+		t.Fatalf("temp directory was not left for retry after sync failure: %v", err)
 	}
 }
 
@@ -875,13 +992,13 @@ func TestStageIdenticalRetrySyncFailureReturnsStorageError(t *testing.T) {
 		t.Fatalf("first Stage() error = %v", err)
 	}
 
-	recorder := &syncRecorder{failAt: 1, err: errTestSync}
+	recorder := &syncRecorder{failAt: 2, err: errTestSync}
 	spool.sync = recorder.sync
 	request.Body = bytes.NewReader(data)
 	if _, err := spool.Stage(context.Background(), request); !errors.Is(err, ErrChunkStorage) {
 		t.Fatalf("identical retry error = %v, want storage unavailable", err)
 	}
-	requireSyncCalls(t, recorder.calls, []string{id})
+	requireSyncCalls(t, recorder.calls, []string{".", id})
 
 	spool.sync = nil
 	request.Body = bytes.NewReader(data)

@@ -231,27 +231,25 @@ func (s *ChunkSpool) Stage(ctx context.Context, request StageChunkRequest) (Stag
 	if err := s.rejectSymlinkedFinal(final); err != nil {
 		return StagedChunk{}, err
 	}
-	created, err := s.ensurePrivateDir(upload)
+	if _, err := s.ensurePrivateDir(upload); err != nil {
+		return StagedChunk{}, err
+	}
+	// Every Stage that can report success must sync the root itself. The upload
+	// directory may have been created by a concurrent Stage, so this cannot be
+	// gated on winning mkdir. Leave the shared directory in place on failure so
+	// a retry can reuse it.
+	if err := s.syncDir("."); err != nil {
+		return StagedChunk{}, chunkStorageFailure(err)
+	}
+	created, err := s.ensurePrivateDir(temp)
 	if err != nil {
 		return StagedChunk{}, err
 	}
 	if created {
-		if err := s.syncDir("."); err != nil {
-			// The directory entry is not durable, so remove the empty directory
-			// and let a retry create and sync it again.
-			_ = s.root.Remove(upload)
-
-			return StagedChunk{}, chunkStorageFailure(err)
-		}
-	}
-	created, err = s.ensurePrivateDir(temp)
-	if err != nil {
-		return StagedChunk{}, err
-	}
-	if created {
+		// Do not remove the shared .tmp directory; a concurrent Stage may use it.
+		// The successful publish or identical-EEXIST sync of the upload directory
+		// makes the .tmp entry durable before success is reported.
 		if err := s.syncDir(upload); err != nil {
-			_ = s.root.Remove(temp)
-
 			return StagedChunk{}, chunkStorageFailure(err)
 		}
 	}

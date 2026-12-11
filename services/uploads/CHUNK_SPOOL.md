@@ -65,11 +65,16 @@ the expected `SHA256` (64 lowercase hex), and `Body`. `StagedChunk` reports
   opens it with `os.OpenRoot`; it also confirms with `os.SameFile` that the
   opened handle is the directory it inspected. It does not verify ACLs or the
   ownership of every ancestor.
-- When a new upload directory is created, the root directory is synced before
-  any chunk data is read. When a new `.tmp` directory is created, the upload
-  directory is synced before any chunk data is read. If either sync fails, the
-  spool attempts to remove the newly created empty directory and returns
-  `ErrChunkStorage`; when removal succeeds, a retry recreates and syncs it.
+- Every `Stage` that can report success syncs the root directory itself after
+  verifying the upload directory, even when that directory already existed or
+  was created by a concurrent `Stage`. A root-sync failure returns
+  `ErrChunkStorage` and leaves the shared upload directory in place; a retry
+  reuses it and syncs the root again. The spool does not delete shared upload or
+  temp directories when a sync fails, because another request may own them.
+- When a new `.tmp` directory is created, the upload directory is synced before
+  any chunk data is read. A failed creation sync leaves `.tmp` in place for
+  retry. The successful final publish or identical-`EEXIST` sync of the upload
+  directory also makes the `.tmp` entry durable before success is reported.
 - The upload and temp directories must be real directories with mode `0700`;
   existing broader modes are tightened. Symlinked upload/temp directories are
   rejected, not traversed.
@@ -97,9 +102,10 @@ the expected `SHA256` (64 lowercase hex), and `Body`. `StagedChunk` reports
 1. Validate the upload token, declared size, index, digest shape, and body.
 2. Reject a symlinked or non-regular final chunk path before reading the body.
 3. Ensure the upload and `.tmp` directories are real private directories. Sync the
-   root after creating the upload directory and sync the upload directory after
-   creating `.tmp`; attempt to remove the newly created directory and fail if
-   that sync fails.
+   root after verifying the upload directory on every `Stage`, not only when this
+   `Stage` created it. Sync the upload directory after creating `.tmp`. On a sync
+   failure return `ErrChunkStorage` without deleting the shared directory; a retry
+   can reuse it.
 4. Write the body to a unique temp file, enforcing the exact expected length.
 5. Hash the written bytes and require the exact expected SHA-256.
 6. Sync and close the temp file.
@@ -222,7 +228,10 @@ not fall back to a provider write or a different spool root.
   renameable; ACLs and ancestor ownership are deployment responsibilities.
 - Upload and temp directories are real `0700` directories. Symlinked root,
   upload, `.tmp`, or final chunk paths are rejected with `ErrChunkStorage`; they
-  are never followed. Final chunks are always regular files.
+  are never followed. Final chunks are always regular files. A sync failure
+  never deletes a shared upload or temp directory; retries reuse it, and a
+  successful publish or identical-`EEXIST` retry re-syncs the upload directory
+  before success.
 - `CleanupTemps` only traverses a real private `.tmp` directory, ignores symlink
   entries, removes only regular `chunk-*.part` files directly inside it, and
   never removes `<index>.chunk` published files. Its cutoff must exceed the
@@ -240,8 +249,9 @@ DB-free, offline tests cover: 8 MiB geometry and no total cap; exact length and
 SHA-256; malformed tokens, indices, and digests; private modes and path
 traversal rejection; existing durable private-root requirements; root/upload/
 `.tmp`/final symlink rejection; directory sync ordering and failure at root,
-upload, publish, and identical-EEXIST retry points; atomic no-replace conflict
-behavior; identical sequential and concurrent retries; differing concurrent
-content; local storage failures; interrupted body reads with temp cleanup; and
-stale-temp cleanup that ignores non-temporary names, rejects broad/symlinked
-directories, and leaves published chunks intact.
+upload, publish, and identical-EEXIST retry points; root sync for already-present
+upload directories and concurrent mkdir losers; leftover-directory retry;
+atomic no-replace conflict behavior; identical sequential and concurrent retries;
+differing concurrent content; local storage failures; interrupted body reads with
+temp cleanup; and stale-temp cleanup that ignores non-temporary names, rejects
+broad/symlinked directories, and leaves published chunks intact.
