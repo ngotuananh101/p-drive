@@ -28,6 +28,7 @@ func pgChunkIntakeRecord() ChunkIntakeRecord {
 		DestinationRef: "destination-ref",
 		SizeBytes:      12,
 		SpoolToken:     strings.Repeat("a", 32),
+		StartedAt:      chunkPGNow,
 		ExpiresAt:      chunkPGNow.Add(ChunkIntakeTTL),
 	})
 	leaseOwner := strings.Repeat("b", 32)
@@ -52,6 +53,7 @@ func pgChunkIntakeRow() chunkIntakeRow {
 		DestinationRef: record.Snapshot.DestinationRef,
 		SizeBytes:      record.Snapshot.SizeBytes,
 		SpoolToken:     record.Snapshot.SpoolToken,
+		StartedAt:      record.Snapshot.StartedAt,
 		Status:         string(record.Status),
 		Manifest:       chunkManifestJSON(record.Manifest),
 		LeaseOwner:     record.StagingLease.OwnerToken,
@@ -83,10 +85,42 @@ func TestChunkIntakeRowColumnsMatchDBFields(t *testing.T) {
 			t.Errorf("chunkIntakeRow has no db field for column %q", column)
 		}
 	}
-	for _, required := range []string{"user_id", "connection_id", "reservation_id", "manifest", "lease_expires_at", "version"} {
+	for _, required := range []string{"user_id", "connection_id", "reservation_id", "manifest", "lease_expires_at", "started_at", "expires_at", "version"} {
 		if !strings.Contains(chunkIntakeColumns, required) {
 			t.Errorf("chunkIntakeColumns omits %q", required)
 		}
+	}
+}
+
+func TestChunkIntakeLoadIncludesTheStartColumn(t *testing.T) {
+	for _, fragment := range []string{
+		"select " + chunkIntakeColumns + " from cloud_chunk_intakes",
+		"where user_id=? and connection_id=? and reservation_id=? for update",
+		"started_at",
+	} {
+		if !strings.Contains(chunkIntakeLoadSQL, fragment) {
+			t.Errorf("load query is missing %q", fragment)
+		}
+	}
+}
+
+func TestChunkIntakeCreateIncludesTheStartColumnOnce(t *testing.T) {
+	identity := "(user_id,connection_id,reservation_id,started_at," + chunkIntakeMutableColumns + ")"
+	for _, fragment := range []string{
+		"insert into cloud_chunk_intakes",
+		identity,
+		"returning " + chunkIntakeColumns,
+	} {
+		if !strings.Contains(chunkIntakeInsertSQL, fragment) {
+			t.Errorf("create query is missing %q", fragment)
+		}
+	}
+	// started_at is pinned with the identity, so Save never rewrites it.
+	if strings.Contains(chunkIntakeMutableColumns, "started_at") {
+		t.Error("mutable columns must not rewrite the deadline anchor")
+	}
+	if strings.Contains(chunkIntakeUpdateSQL, "started_at") {
+		t.Error("update query must not rewrite the deadline anchor")
 	}
 }
 
@@ -129,7 +163,7 @@ func TestChunkIntakeSaveIsAVersionCompareAndSet(t *testing.T) {
 func TestChunkIntakeCreateReturnsTheStoredColumns(t *testing.T) {
 	for _, fragment := range []string{
 		"insert into cloud_chunk_intakes",
-		"(user_id,connection_id,reservation_id," + chunkIntakeMutableColumns + ")",
+		"(user_id,connection_id,reservation_id,started_at," + chunkIntakeMutableColumns + ")",
 		"returning " + chunkIntakeColumns,
 		"?::jsonb",
 	} {
@@ -138,7 +172,7 @@ func TestChunkIntakeCreateReturnsTheStoredColumns(t *testing.T) {
 		}
 	}
 	placeholders := strings.Count(chunkIntakeInsertSQL, "?")
-	want := len(chunkIntakeMutableValues(pgChunkIntakeRecord())) + 3
+	want := len(chunkIntakeMutableValues(pgChunkIntakeRecord())) + 4
 	if placeholders != want {
 		t.Errorf("create query has %d placeholders, binds %d values", placeholders, want)
 	}
@@ -159,12 +193,18 @@ func TestChunkIntakeRevisionReportsAZeroRowUpdate(t *testing.T) {
 
 func TestChunkIntakeRowRebuildsTheRecord(t *testing.T) {
 	row := pgChunkIntakeRow()
-	record := row.record()
+	record, err := row.record()
+	if err != nil {
+		t.Fatalf("record() error = %v", err)
+	}
 	if record.Version != 3 || record.Status != ChunkIntakeReceiving {
 		t.Fatalf("record = version %d, status %q; want 3, receiving", record.Version, record.Status)
 	}
 	if record.Snapshot.ReservationID != 7 || record.Snapshot.UserID != 3 || record.Snapshot.ConnectionID != 9 {
 		t.Fatalf("record lost its owner scope: %+v", record.Snapshot)
+	}
+	if !record.Snapshot.StartedAt.Equal(chunkPGNow) || !record.Snapshot.ExpiresAt.Equal(chunkPGNow.Add(ChunkIntakeTTL)) {
+		t.Fatalf("record lost its anchored deadline: start %v, expiry %v", record.Snapshot.StartedAt, record.Snapshot.ExpiresAt)
 	}
 	if record.Snapshot.ParentID == nil || *record.Snapshot.ParentID != 21 || record.Snapshot.Provider != "s3" {
 		t.Fatalf("record lost its pinned identity: %+v", record.Snapshot)
@@ -193,9 +233,13 @@ func TestChunkIntakeRecordRebuildsHandoffAndClaim(t *testing.T) {
 		Manifest:  chunkManifestJSON(nil),
 		QueuedAt:  &queuedAt,
 		ClaimedAt: &claimedAt,
+		StartedAt: chunkPGNow.Add(-ChunkIntakeTTL),
 		ExpiresAt: chunkPGNow,
 	}
-	record := row.record()
+	record, err := row.record()
+	if err != nil {
+		t.Fatalf("record() error = %v", err)
+	}
 	if record.Handoff == nil || !record.Handoff.QueuedAt.Equal(chunkPGNow.Add(-time.Minute)) {
 		t.Fatalf("handoff = %+v", record.Handoff)
 	}
@@ -207,6 +251,27 @@ func TestChunkIntakeRecordRebuildsHandoffAndClaim(t *testing.T) {
 	}
 	if record.Manifest != nil {
 		t.Fatalf("empty manifest = %+v, want nil entries", record.Manifest)
+	}
+}
+
+func TestChunkIntakeRowRejectsADeadlineNotAnchoredToTheStart(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		startedAt time.Time
+		expiresAt time.Time
+	}{
+		{name: "deadline before the ceiling", startedAt: chunkPGNow, expiresAt: chunkPGNow.Add(time.Hour)},
+		{name: "deadline after the ceiling", startedAt: chunkPGNow, expiresAt: chunkPGNow.Add(ChunkIntakeTTL + time.Second)},
+		{name: "missing start", expiresAt: chunkPGNow.Add(ChunkIntakeTTL)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			row := pgChunkIntakeRow()
+			row.StartedAt = test.startedAt
+			row.ExpiresAt = test.expiresAt
+			if _, err := row.record(); !errors.Is(err, ErrInvalidChunkIntake) {
+				t.Fatalf("record() error = %v, want ErrInvalidChunkIntake", err)
+			}
+		})
 	}
 }
 

@@ -11,6 +11,12 @@ import (
 // reservation or parent change cannot redirect staged chunks. manifest is the
 // exact set of committed chunks and must cover size_bytes before handoff.
 //
+// started_at is the reservation start the 24 hour deadline is anchored to, not
+// the row creation time: a retried or recreated row must never shift the
+// window that holds abandoned chunks. created_at stays for audit only. The
+// deadline checks allow the exact ceiling and any earlier deadline, never a
+// longer one.
+//
 // status is the domain state machine: receiving accepts chunks and is the only
 // status that expires; queued, transferring, and unconfirmed retain chunks
 // indefinitely; verified, cancelled, and failed are terminal and release them.
@@ -35,6 +41,7 @@ const cloudChunkIntakesTableSQL = `create table cloud_chunk_intakes (
  manifest jsonb not null default '[]' check (jsonb_typeof(manifest) = 'array'),
  lease_owner text not null default '' check (octet_length(lease_owner) <= 128),
  lease_expires_at timestamptz,
+ started_at timestamptz not null,
  expires_at timestamptz not null,
  queued_at timestamptz,
  claimed_at timestamptz,
@@ -46,8 +53,8 @@ const cloudChunkIntakesTableSQL = `create table cloud_chunk_intakes (
  check (parent_id is null or parent_id > 0),
  check (octet_length(parent_ref) <= case when provider = 's3' then 1024 else 2048 end),
  check (octet_length(destination_ref) <= 1024),
- check (expires_at > created_at),
- check (expires_at <= created_at + interval '86400 seconds'),
+ check (expires_at > started_at),
+ check (expires_at <= started_at + interval '86400 seconds'),
  check (lease_owner <> '' or lease_expires_at is null),
  check (lease_owner = '' or lease_expires_at is not null),
  check (status <> 'receiving' or queued_at is null),

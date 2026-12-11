@@ -86,6 +86,8 @@ func TestCloudChunkIntakesTableShape(t *testing.T) {
 		"manifest jsonb not null default '[]' check (jsonb_typeof(manifest) = 'array')",
 		"lease_owner text not null default ''",
 		"lease_expires_at timestamptz",
+		"started_at timestamptz not null",
+		"expires_at timestamptz not null",
 		"queued_at timestamptz",
 		"claimed_at timestamptz",
 		"version bigint not null default 1 check (version > 0)",
@@ -97,6 +99,26 @@ func TestCloudChunkIntakesTableShape(t *testing.T) {
 	} {
 		if !strings.Contains(cloudChunkIntakesTableSQL, fragment) {
 			t.Errorf("chunk intake table is missing %q", fragment)
+		}
+	}
+}
+
+func TestCloudChunkIntakesExpiryIsAnchoredToTheStart(t *testing.T) {
+	for _, fragment := range []string{
+		"check (expires_at > started_at)",
+		"check (expires_at <= started_at + interval '86400 seconds')",
+		"created_at timestamptz not null default now()",
+	} {
+		if !strings.Contains(cloudChunkIntakesTableSQL, fragment) {
+			t.Errorf("chunk intake table is missing %q", fragment)
+		}
+	}
+	for _, stale := range []string{
+		"check (expires_at > created_at)",
+		"check (expires_at <= created_at + interval '86400 seconds')",
+	} {
+		if strings.Contains(cloudChunkIntakesTableSQL, stale) {
+			t.Errorf("chunk intake deadline is still checked against created_at: %q", stale)
 		}
 	}
 }

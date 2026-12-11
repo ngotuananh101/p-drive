@@ -27,18 +27,19 @@ var _ ChunkIntakeStore = PostgresChunkIntakeStore{}
 // and the created_at/updated_at audit timestamps, which the domain record does
 // not carry. The store never needs the id: a reservation has at most one intake
 // (unique reservation_id), and the record's own key is the scope Load reads.
-const chunkIntakeColumns = `user_id,connection_id,reservation_id,provider,name,parent_id,parent_ref,destination_ref,size_bytes,spool_token,status,manifest,lease_owner,lease_expires_at,expires_at,queued_at,claimed_at,failure_code,version`
+const chunkIntakeColumns = `user_id,connection_id,reservation_id,provider,name,parent_id,parent_ref,destination_ref,size_bytes,spool_token,started_at,status,manifest,lease_owner,lease_expires_at,expires_at,queued_at,claimed_at,failure_code,version`
 
 // chunkIntakeMutableColumns is the subset Save may change. The owning keys are
 // part of the record identity and only appear in the WHERE clause of an update.
+// started_at is pinned with the identity too: the deadline anchor never moves.
 const chunkIntakeMutableColumns = `provider,name,parent_id,parent_ref,destination_ref,size_bytes,spool_token,status,manifest,lease_owner,lease_expires_at,expires_at,queued_at,claimed_at,failure_code`
 
 const chunkIntakeLoadSQL = `select ` + chunkIntakeColumns + ` from cloud_chunk_intakes
  where user_id=? and connection_id=? and reservation_id=? for update`
 
 const chunkIntakeInsertSQL = `insert into cloud_chunk_intakes
- (user_id,connection_id,reservation_id,` + chunkIntakeMutableColumns + `)
- values (?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?,?)
+ (user_id,connection_id,reservation_id,started_at,` + chunkIntakeMutableColumns + `)
+ values (?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?,?,?)
  returning ` + chunkIntakeColumns
 
 const chunkIntakeMutableAssignments = `provider=?,name=?,parent_id=?,parent_ref=?,destination_ref=?,size_bytes=?,spool_token=?,status=?,manifest=?::jsonb,lease_owner=?,lease_expires_at=?,expires_at=?,queued_at=?,claimed_at=?,failure_code=?`
@@ -69,6 +70,7 @@ type chunkIntakeRow struct {
 	DestinationRef string
 	SizeBytes      int64
 	SpoolToken     string
+	StartedAt      time.Time
 	Status         string
 	Manifest       db.JSON[[]chunkManifestRow]
 	LeaseOwner     string
@@ -80,9 +82,11 @@ type chunkIntakeRow struct {
 	Version        int64
 }
 
-// record rebuilds the domain record from its stored columns.
-func (row chunkIntakeRow) record() ChunkIntakeRecord {
-	record := NewChunkIntakeRecord(ChunkIntakeSnapshot{
+// record rebuilds the domain record from its stored columns. A stored deadline
+// that is not anchored to started_at is rejected: the row drifted from the
+// intake contract, so the caller must fail closed rather than trust it.
+func (row chunkIntakeRow) record() (ChunkIntakeRecord, error) {
+	snapshot := ChunkIntakeSnapshot{
 		ReservationID:  row.ReservationID,
 		UserID:         row.UserID,
 		ConnectionID:   row.ConnectionID,
@@ -93,8 +97,14 @@ func (row chunkIntakeRow) record() ChunkIntakeRecord {
 		DestinationRef: row.DestinationRef,
 		SizeBytes:      row.SizeBytes,
 		SpoolToken:     row.SpoolToken,
+		StartedAt:      row.StartedAt,
 		ExpiresAt:      row.ExpiresAt,
-	})
+	}
+	if err := snapshot.ValidateExpiry(); err != nil {
+		return ChunkIntakeRecord{}, fmt.Errorf("cloud chunk intake for reservation %d: %w", row.ReservationID, err)
+	}
+
+	record := NewChunkIntakeRecord(snapshot)
 	record.Status = ChunkIntakeStatus(row.Status)
 	record.Manifest = row.manifestEntries()
 	record.FailureCode = row.FailureCode
@@ -109,7 +119,7 @@ func (row chunkIntakeRow) record() ChunkIntakeRecord {
 		record.ProviderClaim = &ChunkProviderClaim{ClaimedAt: *row.ClaimedAt}
 	}
 
-	return record
+	return record, nil
 }
 
 // manifestEntries converts the stored chunks in commit order.
@@ -189,8 +199,12 @@ func (PostgresChunkIntakeStore) Load(ctx context.Context, userID, connectionID, 
 	if err != nil {
 		return ChunkIntakeRecord{}, false, err
 	}
+	record, err := row.record()
+	if err != nil {
+		return ChunkIntakeRecord{}, false, err
+	}
 
-	return row.record(), true, nil
+	return record, true, nil
 }
 
 // Save persists the record at its current revision. A record at revision zero
@@ -218,8 +232,9 @@ func (store PostgresChunkIntakeStore) Save(ctx context.Context, record ChunkInta
 // record. The unique reservation key makes a second create a revision conflict
 // rather than a second intake.
 func (store PostgresChunkIntakeStore) Create(ctx context.Context, record ChunkIntakeRecord) (ChunkIntakeRecord, error) {
-	values := append([]any{record.Snapshot.UserID, record.Snapshot.ConnectionID, record.Snapshot.ReservationID},
-		chunkIntakeMutableValues(record)...)
+	values := append([]any{
+		record.Snapshot.UserID, record.Snapshot.ConnectionID, record.Snapshot.ReservationID, record.Snapshot.StartedAt,
+	}, chunkIntakeMutableValues(record)...)
 	row, err := db.SelectOne[chunkIntakeRow](ctx, chunkIntakeInsertSQL, values...)
 	if db.IsUniqueViolation(err) {
 		return ChunkIntakeRecord{}, fmt.Errorf("%w: reservation %d already has an intake", ErrChunkIntakeRevision, record.Snapshot.ReservationID)
@@ -228,7 +243,7 @@ func (store PostgresChunkIntakeStore) Create(ctx context.Context, record ChunkIn
 		return ChunkIntakeRecord{}, err
 	}
 
-	return row.record(), nil
+	return row.record()
 }
 
 // chunkIntakeRevision reports the optimistic revision conflict of an update

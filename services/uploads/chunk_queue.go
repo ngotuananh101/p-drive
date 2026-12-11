@@ -64,6 +64,10 @@ func (PostgresChunkUploadQueue) NextQueued(ctx context.Context) (ChunkIntakeReco
 	if err != nil {
 		return ChunkIntakeRecord{}, false, err
 	}
+	record, err := row.record()
+	if err != nil {
+		return ChunkIntakeRecord{}, false, err
+	}
 
-	return row.record(), true, nil
+	return record, true, nil
 }
