@@ -197,8 +197,11 @@ func (h *UploadHandlers) Reserve(r *web.Request) *web.Response {
 	// lifetime; otherwise a large file stops at the reservation expiry even
 	// though the server would still accept every chunk.
 	if !intake.Snapshot.ExpiresAt.IsZero() {
+		// Chunk finish grants no grace past the intake deadline, so the view must
+		// not advertise one: the browser treats completion_deadline as the last
+		// instant a completion may be attempted.
 		view.ExpiresAt = uploadTime(intake.Snapshot.ExpiresAt)
-		view.CompletionDeadline = uploadTime(intake.Snapshot.ExpiresAt.Add(uploads.CompletionGrace))
+		view.CompletionDeadline = uploadTime(intake.Snapshot.ExpiresAt)
 	}
 	return uploadResponse(map[string]any{"upload": view}).WithStatus(http.StatusCreated)
 }
