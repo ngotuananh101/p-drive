@@ -18,7 +18,7 @@ import {
     UploadDialog,
     UPLOAD_DIALOG_ENABLED,
     UploadDialogSessionStore,
-    type UploadDialogSession,
+    type UploadDialogSessionLike,
 } from '../components/UploadDialog';
 import { type CloudConnection, ProviderIcon, WorkspaceIcon, providerNames } from '../components/workspace';
 import { OverviewCards, RecentFiles, type OverviewState } from '../components/workspaceOverview';
@@ -141,7 +141,7 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                     })),
             }),
     );
-    const [uploadSession, setUploadSession] = useState<UploadDialogSession | null>(null);
+    const [uploadSession, setUploadSession] = useState<UploadDialogSessionLike | null>(null);
     const [uploadOpen, setUploadOpen] = useState(false);
 
     useEffect(() => {
@@ -225,7 +225,9 @@ export default function Home({ owner, folders }: { owner: { name: string }; fold
                         folders={folders}
                         search={location.search}
                         onUpload={(parentId) => {
-                            setUploadSession(uploadSessions.sessionFor(selectedCloud.id, parentId));
+                            setUploadSession(
+                                uploadSessions.sessionFor(selectedCloud.id, parentId, selectedCloud.provider),
+                            );
                             setUploadOpen(true);
                         }}
                         refreshUpload={completedUpload?.connectionId === selectedCloud.id ? completedUpload : null}
@@ -396,6 +398,10 @@ function CloudBrowser({
     const date = new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
     const breadcrumbs = [{ id: null, name: t('workspace.rootFolder') }, ...folders];
     const canWrite = status === 'active' && provider === 's3';
+    // The legacy upload action is S3-only. The reviewed dialog adds the chunked
+    // proxy path for every provider, but it stays behind its default-off flag;
+    // with the flag off this reduces to the existing S3-only behaviour.
+    const canUpload = status === 'active' && (provider === 's3' || UPLOAD_DIALOG_ENABLED);
     const showFileMenu = canWrite || (status === 'active' && visible.some((item) => item.kind === 'file'));
     const refresh = useCallback(() => setAttempt((current) => current + 1), []);
     // A verified completion refreshes only the folder it landed in, using the same
@@ -578,16 +584,18 @@ function CloudBrowser({
                             {t('fileManagement.bin')}
                         </Button>
                     )}
-                    {canWrite && (
+                    {canUpload && (
                         <>
-                            <Button
-                                variant="secondary"
-                                onPress={() => openAction('folder')}
-                                className="pdrive-button pdrive-button--secondary"
-                            >
-                                <WorkspaceIcon name="folderPlus" />
-                                {t('workspace.newFolder')}
-                            </Button>
+                            {canWrite && (
+                                <Button
+                                    variant="secondary"
+                                    onPress={() => openAction('folder')}
+                                    className="pdrive-button pdrive-button--secondary"
+                                >
+                                    <WorkspaceIcon name="folderPlus" />
+                                    {t('workspace.newFolder')}
+                                </Button>
+                            )}
                             <Button
                                 onPress={() => (UPLOAD_DIALOG_ENABLED ? onUpload(parent) : openAction('upload'))}
                                 className="pdrive-button pdrive-button--primary"

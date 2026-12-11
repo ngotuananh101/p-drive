@@ -375,6 +375,12 @@
         "cancel": "Cancel upload",
         "reconcile": "Check result",
         "retryReserve": "Retry reservation",
+        "checkStatus": "Check status",
+        "chunkProgress": "Chunk upload progress",
+        "chunkHint": "This provider uploads through the chunked proxy transport. pDrive sends one chunk at a time; closing this dialog does not cancel the attempt.",
+        "handedOffHint": "The file is handed off but not verified yet. Check the status; pDrive does not resend the finish request automatically.",
+        "verifiedHint": "The upload was verified and saved to the cloud. Refresh the folder to see it.",
+        "unconfirmedHint": "The finish result was not confirmed. Check the status before doing anything else; pDrive does not retry the finish automatically.",
         "progress": "Upload progress",
         "parts": "Multipart parts",
         "alreadyCompleted": "This upload was already completed. pDrive did not upload it again.",
@@ -396,7 +402,12 @@
             "failed": "Upload failed.",
             "expired": "Upload reservation expired.",
             "cancelUnconfirmed": "Upload cancellation unconfirmed.",
-            "ambiguous": "Upload outcome unknown."
+            "ambiguous": "Upload outcome unknown.",
+            "receiving": "Still receiving chunks.",
+            "queued": "Queued for the cloud transfer.",
+            "transferring": "Transferring to the cloud.",
+            "verified": "Upload verified.",
+            "unconfirmed": "Upload status unconfirmed."
         },
         "error": {
             "session": "Your session expired. Reload the page and try again.",
@@ -414,7 +425,9 @@
             "unsupported": "The storage provider cannot safely complete this upload. Nothing else will be tried automatically.",
             "ambiguous": "The provider answer was ambiguous. Check the result before trying again.",
             "unavailable": "Uploads are temporarily unavailable. Try again later.",
-            "failed": "The upload did not complete. Check the bucket permissions and the file."
+            "failed": "The upload did not complete. Check the bucket permissions and the file.",
+            "chunk": "A chunk was not accepted. Nothing falls back to another transport; check the status before starting again.",
+            "finish": "The finish request was rejected. Check the status before doing anything else."
         }
     }
 }

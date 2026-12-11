@@ -3,6 +3,14 @@ import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PendingButton } from './PendingButton';
 import {
+    ChunkUploadController,
+    type ChunkUploadActions,
+    type ChunkUploadErrorCode,
+    type ChunkUploadOutcome,
+    type ChunkUploadPhase,
+    type ChunkUploadState,
+} from './chunkUpload';
+import {
     UploadController,
     type UploadActionAvailability,
     type UploadControllerState,
@@ -10,6 +18,7 @@ import {
     type UploadItem,
     type UploadOutcome,
 } from './upload';
+import type { CloudProvider } from './workspace';
 
 /**
  * Explicit capability for the browser direct-upload flow. The reviewed
@@ -173,9 +182,124 @@ export function uploadDialogView(state: UploadControllerState, actions: UploadAc
     };
 }
 
+export type UploadDialogTransport = 'direct' | 'proxy';
+
+/**
+ * Direct multipart is an S3-only transport. Every other provider must use the
+ * proxy transport, and that proxy path is now the chunked intake rather than the
+ * legacy whole-file proxy route. Unknown/missing providers fail closed to proxy
+ * so they never get the direct path by accident.
+ */
+export function uploadTransportForProvider(provider: CloudProvider | null | undefined): UploadDialogTransport {
+    return provider === 's3' ? 'direct' : 'proxy';
+}
+
+const chunkStatusKeys = {
+    idle: 'upload.status.ready',
+    reserving: 'upload.status.reserving',
+    uploading: 'upload.status.uploading',
+    finishing: 'upload.status.finalizing',
+    receiving: 'upload.status.receiving',
+    queued: 'upload.status.queued',
+    transferring: 'upload.status.transferring',
+    verified: 'upload.status.verified',
+    cancelled: 'upload.status.cancelled',
+    failed: 'upload.status.failed',
+    unconfirmed: 'upload.status.unconfirmed',
+} as const satisfies Record<ChunkUploadPhase, string>;
+
+type ChunkUploadStatusKey = (typeof chunkStatusKeys)[ChunkUploadPhase];
+
+export type ChunkUploadErrorKey = UploadErrorKey | 'upload.error.chunk' | 'upload.error.finish';
+
+const chunkErrorKeys: Record<ChunkUploadErrorCode, ChunkUploadErrorKey> = {
+    session: 'upload.error.session',
+    request: 'upload.error.request',
+    invalid_input: 'upload.error.invalid',
+    invalid_file: 'upload.error.invalid',
+    invalid_response: 'upload.error.invalid',
+    invalid_state: 'upload.error.invalid',
+    unsupported_transport: 'upload.error.unsupported',
+    conflict: 'upload.error.conflict',
+    not_found: 'upload.error.notFound',
+    expired: 'upload.error.expired',
+    completed: 'upload.error.completed',
+    aborted: 'upload.error.aborted',
+    unavailable: 'upload.error.unavailable',
+    invalid: 'upload.error.invalid',
+    too_large: 'upload.error.tooLarge',
+    unsupported_media_type: 'upload.error.invalid',
+    length_required: 'upload.error.invalid',
+    chunk_failed: 'upload.error.chunk',
+    chunk_rejected: 'upload.error.chunk',
+    finish_rejected: 'upload.error.finish',
+    transfer_failed: 'upload.error.failed',
+};
+
+export function chunkUploadDialogErrorMessage(code: ChunkUploadErrorCode): ChunkUploadErrorKey {
+    return chunkErrorKeys[code];
+}
+
+export type ChunkUploadDialogView = {
+    statusKey: ChunkUploadStatusKey;
+    busy: boolean;
+    closable: boolean;
+    showFilePicker: boolean;
+    canCancel: boolean;
+    canCheckStatus: boolean;
+    showProgress: boolean;
+    progressValue: number;
+    progressMax: number;
+    errorKey: ChunkUploadErrorKey | null;
+    showHandedOffHint: boolean;
+    showVerifiedHint: boolean;
+    showUnconfirmedHint: boolean;
+    reservationName: string | null;
+    chunkCount: number;
+    chunksStaged: number;
+};
+
+/**
+ * The chunk controller's state is rendered directly. Queued, transferring,
+ * receiving, and unconfirmed are explicitly not "done"; only verified is. There
+ * is no retry action here: a failed attempt may be checked again or a fresh
+ * file may start, but the finish request and chunks are never re-sent.
+ */
+export function chunkUploadDialogView(state: ChunkUploadState, actions: ChunkUploadActions): ChunkUploadDialogView {
+    const busy = state.phase === 'reserving' || state.phase === 'uploading' || state.phase === 'finishing';
+    const outcome = state.outcome;
+    const error =
+        outcome?.kind === 'failed' || outcome?.kind === 'ambiguous'
+            ? outcome.error
+            : outcome?.kind === 'unconfirmed'
+              ? outcome.error
+              : null;
+    const handedOff = state.phase === 'receiving' || state.phase === 'queued' || state.phase === 'transferring';
+
+    return {
+        statusKey: chunkStatusKeys[state.phase],
+        busy,
+        closable: true,
+        showFilePicker: actions.start,
+        canCancel: actions.cancel,
+        canCheckStatus: actions.checkStatus,
+        showProgress: busy && state.chunkCount > 0,
+        progressValue: Math.min(state.chunksStaged, state.chunkCount),
+        progressMax: Math.max(state.chunkCount, 1),
+        errorKey: error !== null ? chunkUploadDialogErrorMessage(error.code) : null,
+        showHandedOffHint: handedOff,
+        showVerifiedHint: state.phase === 'verified',
+        showUnconfirmedHint: state.phase === 'unconfirmed',
+        reservationName: state.reservation?.name ?? null,
+        chunkCount: state.chunkCount,
+        chunksStaged: state.chunksStaged,
+    };
+}
+
 export type UploadDestination = {
     connectionId: number;
     parentId: number | null;
+    provider?: CloudProvider;
 };
 
 /**
@@ -185,6 +309,7 @@ export type UploadDestination = {
  * dialog. It performs no request and starts no attempt by itself.
  */
 export class UploadDialogSession {
+    readonly kind = 'direct' as const;
     readonly connectionId: number;
     readonly parentId: number | null;
     readonly controller: UploadController;
@@ -210,8 +335,45 @@ export class UploadDialogSession {
     cancel = (): Promise<UploadOutcome> => this.controller.cancel();
 }
 
+/**
+ * Retains one chunk intake attempt for a pinned proxy destination. It is the
+ * proxy-transport counterpart of UploadDialogSession and deliberately exposes
+ * no retry/reserve action: a chunk attempt can only be checked or locally
+ * cancelled before finish, never re-sent or downgraded to the legacy route.
+ */
+export class ChunkUploadDialogSession {
+    readonly kind = 'proxy' as const;
+    readonly connectionId: number;
+    readonly parentId: number | null;
+    readonly controller: ChunkUploadController;
+
+    constructor(connectionId: number, parentId: number | null, controller: ChunkUploadController) {
+        this.connectionId = connectionId;
+        this.parentId = parentId;
+        this.controller = controller;
+    }
+
+    getState = (): ChunkUploadState => this.controller.getState();
+
+    subscribe = (listener: () => void): (() => void) => this.controller.subscribe(listener);
+
+    actions = (): ChunkUploadActions => this.controller.actions();
+
+    start = (file: File): Promise<ChunkUploadOutcome> => this.controller.start({ file, parentId: this.parentId });
+
+    checkStatus = (): Promise<ChunkUploadOutcome> => this.controller.checkStatus();
+
+    pollStatus = (options?: { attempts?: number; intervalMs?: number }): Promise<ChunkUploadOutcome> =>
+        this.controller.pollStatus(options);
+
+    cancel = (): Promise<ChunkUploadOutcome> => this.controller.cancel();
+}
+
+export type UploadDialogSessionLike = UploadDialogSession | ChunkUploadDialogSession;
+
 export type UploadDialogSessionStoreOptions = {
     makeController?: (destination: UploadDestination) => UploadController;
+    makeChunkController?: (destination: UploadDestination & { provider: CloudProvider }) => ChunkUploadController;
     onCompleted?: (session: UploadDialogSession, item: UploadItem) => void;
 };
 
@@ -223,7 +385,7 @@ export type UploadDialogSessionStoreOptions = {
  * per item so Home can refresh the destination folder.
  */
 export class UploadDialogSessionStore {
-    private readonly sessions = new Map<string, UploadDialogSession>();
+    private readonly sessions = new Map<string, UploadDialogSessionLike>();
     private readonly stops: Array<() => void> = [];
     private readonly options: UploadDialogSessionStoreOptions;
 
@@ -235,14 +397,34 @@ export class UploadDialogSessionStore {
         return this.sessions.size;
     }
 
-    sessionFor(connectionId: number, parentId: number | null): UploadDialogSession {
+    /**
+     * The provider selects the transport once, when the session is created:
+     * S3 keeps the direct multipart controller, every proxy-only provider uses
+     * the chunk controller. The store never creates the other controller later.
+     */
+    sessionFor(
+        connectionId: number,
+        parentId: number | null,
+        provider: CloudProvider | null = 's3',
+    ): UploadDialogSessionLike {
         const key = `${connectionId}:${parentId ?? 'root'}`;
         const existing = this.sessions.get(key);
         if (existing) return existing;
 
-        const controller =
-            this.options.makeController?.({ connectionId, parentId }) ?? new UploadController({ connectionId });
-        const session = new UploadDialogSession(connectionId, parentId, controller);
+        const destination = { connectionId, parentId };
+        let session: UploadDialogSessionLike;
+        if (uploadTransportForProvider(provider) === 'proxy') {
+            const chosen = provider ?? 'google';
+            const controller =
+                this.options.makeChunkController?.({ ...destination, provider: chosen }) ??
+                new ChunkUploadController({ connectionId });
+            session = new ChunkUploadDialogSession(connectionId, parentId, controller);
+        } else {
+            const controller =
+                this.options.makeController?.({ ...destination, provider: 's3' }) ??
+                new UploadController({ connectionId });
+            session = new UploadDialogSession(connectionId, parentId, controller);
+        }
         this.sessions.set(key, session);
         this.watchCompletion(session);
 
@@ -255,8 +437,8 @@ export class UploadDialogSessionStore {
         this.stops.length = 0;
     }
 
-    private watchCompletion(session: UploadDialogSession) {
-        if (!this.options.onCompleted) return;
+    private watchCompletion(session: UploadDialogSessionLike) {
+        if (!this.options.onCompleted || session.kind !== 'direct') return;
 
         let lastItemId: number | null = null;
         this.stops.push(
@@ -276,7 +458,7 @@ export class UploadDialogSessionStore {
 }
 
 type UploadDialogProps = {
-    session: UploadDialogSession;
+    session: UploadDialogSessionLike;
     theme: 'light' | 'dark';
     enabled?: boolean;
     onClose: () => void;
@@ -285,10 +467,174 @@ type UploadDialogProps = {
 export function UploadDialog({ session, theme, enabled = UPLOAD_DIALOG_ENABLED, onClose }: UploadDialogProps) {
     if (!enabled) return null;
 
+    if (session.kind === 'proxy') {
+        return <ChunkUploadDialog session={session} theme={theme} onClose={onClose} />;
+    }
+
     return <ActiveUploadDialog session={session} theme={theme} onClose={onClose} />;
 }
 
-function ActiveUploadDialog({ session, theme, onClose }: Omit<UploadDialogProps, 'enabled'>) {
+/**
+ * Proxy-transport dialog. It renders the chunk controller state verbatim:
+ * progress comes from staged chunks, finish states stay queued/transferring
+ * until verified, and an unconfirmed finish offers only an explicit status
+ * check. There is no retry, no timer, no legacy fallback, and cancel disappears
+ * as soon as finish was attempted.
+ */
+function ChunkUploadDialog({
+    session,
+    theme,
+    onClose,
+}: {
+    session: ChunkUploadDialogSession;
+    theme: 'light' | 'dark';
+    onClose: () => void;
+}) {
+    const { t } = useTranslation();
+    const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
+    const actions = session.actions();
+    const [file, setFile] = useState<File | null>(null);
+    const [cancelling, setCancelling] = useState(false);
+    const [checking, setChecking] = useState(false);
+    const view = chunkUploadDialogView(state, actions);
+    const showCancel = view.canCancel || cancelling;
+
+    function start(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (!file || !view.showFilePicker) return;
+        void session.start(file);
+    }
+
+    function cancel() {
+        setCancelling(true);
+        void session.cancel().finally(() => setCancelling(false));
+    }
+
+    function checkStatus() {
+        setChecking(true);
+        void session.checkStatus().finally(() => setChecking(false));
+    }
+
+    return (
+        <Modal
+            isOpen
+            onOpenChange={(open) => {
+                if (!open) onClose();
+            }}
+        >
+            <Modal.Backdrop>
+                <Modal.Container size="sm" placement="center">
+                    <Modal.Dialog
+                        data-theme={theme}
+                        data-auth-theme={theme}
+                        className="rounded-workspace-panel bg-auth-surface text-auth-text"
+                    >
+                        <Modal.Header>
+                            <Modal.Heading>{t('upload.title')}</Modal.Heading>
+                        </Modal.Header>
+                        <Form onSubmit={start} className="w-full">
+                            <Modal.Body className="grid w-full gap-3 text-xs">
+                                <p className="text-auth-muted">{t('upload.chunkHint')}</p>
+                                <p className="text-auth-muted">{t('upload.pinned')}</p>
+                                <div role="status" className="grid gap-1.5">
+                                    <p className="font-bold">{t(view.statusKey)}</p>
+                                    {view.showProgress && (
+                                        <progress
+                                            aria-label={t('upload.chunkProgress')}
+                                            className="h-2 w-full accent-auth-accent"
+                                            max={view.progressMax}
+                                            value={view.progressValue}
+                                        />
+                                    )}
+                                    {view.chunkCount > 0 && (
+                                        <p className="text-auth-muted">
+                                            {view.chunksStaged}/{view.chunkCount}
+                                        </p>
+                                    )}
+                                    {view.reservationName !== null && (
+                                        <p className="wrap-anywhere">{view.reservationName}</p>
+                                    )}
+                                </div>
+                                {view.showHandedOffHint && <p>{t('upload.handedOffHint')}</p>}
+                                {view.showVerifiedHint && <p>{t('upload.verifiedHint')}</p>}
+                                {view.showUnconfirmedHint && <p>{t('upload.unconfirmedHint')}</p>}
+                                {view.errorKey !== null && (
+                                    <p role="alert" className="text-danger">
+                                        {t(view.errorKey)}
+                                    </p>
+                                )}
+                                {view.showFilePicker && (
+                                    <label className="grid gap-2 text-sm" htmlFor="upload-dialog-file">
+                                        {t('upload.chooseFile')}
+                                        <input
+                                            id="upload-dialog-file"
+                                            type="file"
+                                            name="file"
+                                            className="pdrive-input"
+                                            onChange={(event) => setFile(event.currentTarget.files?.[0] ?? null)}
+                                        />
+                                    </label>
+                                )}
+                            </Modal.Body>
+                            <Modal.Footer className="w-full flex-wrap justify-end gap-2">
+                                {view.canCheckStatus && (
+                                    <PendingButton
+                                        type="button"
+                                        variant="secondary"
+                                        isPending={checking}
+                                        onPress={() => checkStatus()}
+                                        className="pdrive-button pdrive-button--secondary"
+                                    >
+                                        {t('upload.checkStatus')}
+                                    </PendingButton>
+                                )}
+                                {showCancel && (
+                                    <PendingButton
+                                        type="button"
+                                        variant="secondary"
+                                        isPending={cancelling}
+                                        onPress={() => cancel()}
+                                        className="pdrive-button pdrive-button--secondary"
+                                    >
+                                        {t('upload.cancel')}
+                                    </PendingButton>
+                                )}
+                                {view.showFilePicker && (
+                                    <PendingButton
+                                        type="submit"
+                                        isPending={view.busy}
+                                        isDisabled={file === null}
+                                        className="pdrive-button pdrive-button--primary"
+                                    >
+                                        {t('upload.start')}
+                                    </PendingButton>
+                                )}
+                                <Button
+                                    type="button"
+                                    variant="secondary"
+                                    onPress={onClose}
+                                    className="pdrive-button pdrive-button--secondary"
+                                >
+                                    {t('upload.close')}
+                                </Button>
+                            </Modal.Footer>
+                        </Form>
+                    </Modal.Dialog>
+                </Modal.Container>
+            </Modal.Backdrop>
+        </Modal>
+    );
+}
+
+function ActiveUploadDialog({
+    session,
+    theme,
+    onClose,
+}: {
+    session: UploadDialogSession;
+    theme: 'light' | 'dark';
+    onClose: () => void;
+}) {
     const { t } = useTranslation();
     const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
     const actions = session.actions();

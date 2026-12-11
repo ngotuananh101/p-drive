@@ -21,12 +21,17 @@ test('keeps the legacy upload dialog and its route unchanged while the capabilit
     expect(home).toContain("rawAction === 'folder' ||");
 });
 
-test('pins the destination parent and connection on a retained session', () => {
-    expect(home).toContain('setUploadSession(uploadSessions.sessionFor(selectedCloud.id, parentId));');
+test('pins the destination parent, connection, and provider on a retained session', () => {
+    expect(home).toContain('uploadSessions.sessionFor(selectedCloud.id, parentId, selectedCloud.provider)');
     expect(home).toContain('session={uploadSession}');
     // The dialog renders the captured session, never the live URL/folder.
     expect(home).not.toContain('parentId={parent}');
     expect(home).not.toContain('connectionId={uploadSession');
+});
+
+test('keeps the legacy S3-only upload gating while the dialog capability is off', () => {
+    expect(home).toContain("const canUpload = status === 'active' && (provider === 's3' || UPLOAD_DIALOG_ENABLED);");
+    expect(home).toContain("const canWrite = status === 'active' && provider === 's3';");
 });
 
 test('hides the dialog without cancelling or discarding the retained attempt', () => {

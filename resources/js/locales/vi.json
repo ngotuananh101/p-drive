@@ -375,6 +375,12 @@
         "cancel": "Hủy tải lên",
         "reconcile": "Kiểm tra kết quả",
         "retryReserve": "Thử lại chỗ đặt trước",
+        "checkStatus": "Kiểm tra trạng thái",
+        "chunkProgress": "Tiến độ tải lên theo từng phần",
+        "chunkHint": "Nhà cung cấp này tải lên qua đường truyền proxy chia thành từng phần. pDrive gửi lần lượt từng phần; đóng hộp thoại này không hủy lần tải lên.",
+        "handedOffHint": "Tệp đã được bàn giao nhưng chưa được xác minh. Hãy kiểm tra trạng thái; pDrive không tự động gửi lại yêu cầu hoàn tất.",
+        "verifiedHint": "Lần tải lên đã được xác minh và lưu lên đám mây. Hãy làm mới thư mục để xem tệp.",
+        "unconfirmedHint": "Chưa xác nhận được kết quả hoàn tất. Hãy kiểm tra trạng thái trước khi làm gì khác; pDrive không tự động thử lại yêu cầu hoàn tất.",
         "progress": "Tiến độ tải lên",
         "parts": "Phần của tệp nhiều phần",
         "alreadyCompleted": "Tệp này đã được tải lên trước đó. pDrive không tải lên lại.",
@@ -396,7 +402,12 @@
             "failed": "Tải lên thất bại.",
             "expired": "Chỗ đặt trước đã hết hạn.",
             "cancelUnconfirmed": "Chưa xác nhận hủy tải lên.",
-            "ambiguous": "Chưa xác định kết quả tải lên."
+            "ambiguous": "Chưa xác định kết quả tải lên.",
+            "receiving": "Vẫn đang nhận các phần…",
+            "queued": "Đã xếp hàng chờ chuyển lên đám mây.",
+            "transferring": "Đang chuyển lên đám mây.",
+            "verified": "Đã xác minh tải lên.",
+            "unconfirmed": "Chưa xác nhận trạng thái tải lên."
         },
         "error": {
             "session": "Phiên làm việc đã hết hạn. Hãy tải lại trang và thử lại.",
@@ -414,7 +425,9 @@
             "unsupported": "Nhà cung cấp lưu trữ không thể hoàn tất an toàn lần tải lên này. pDrive sẽ không tự thử cách khác.",
             "ambiguous": "Phản hồi từ nhà cung cấp không rõ ràng. Hãy kiểm tra kết quả trước khi thử lại.",
             "unavailable": "Tải lên tạm thời không khả dụng. Hãy thử lại sau.",
-            "failed": "Quá trình tải lên chưa hoàn tất. Hãy kiểm tra quyền của bucket và tệp."
+            "failed": "Quá trình tải lên chưa hoàn tất. Hãy kiểm tra quyền của bucket và tệp.",
+            "chunk": "Một phần tệp không được chấp nhận. Không có đường truyền nào khác được tự động thử; hãy kiểm tra trạng thái trước khi bắt đầu lại.",
+            "finish": "Yêu cầu hoàn tất bị từ chối. Hãy kiểm tra trạng thái trước khi làm gì khác."
         }
     }
 }
