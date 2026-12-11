@@ -187,10 +187,20 @@ func (h *UploadHandlers) Reserve(r *web.Request) *web.Response {
 	// The intake row is what makes the chunk flow startable: without it the
 	// ingress and finish routes report the reservation as not found. Start it
 	// before answering so a 201 always means every chunk route can find it.
-	if _, err := h.startChunkIntake(r, reservation); err != nil {
+	intake, err := h.startChunkIntake(r, reservation)
+	if err != nil {
 		return uploadFailure(err)
 	}
-	return uploadResponse(map[string]any{"upload": uploadReservationViewOf(reservation)}).WithStatus(http.StatusCreated)
+	view := uploadReservationViewOf(reservation)
+	// The browser bounds chunking by the deadline it is given, so a proxy upload
+	// must advertise the intake window rather than the reservation's short URL
+	// lifetime; otherwise a large file stops at the reservation expiry even
+	// though the server would still accept every chunk.
+	if !intake.Snapshot.ExpiresAt.IsZero() {
+		view.ExpiresAt = uploadTime(intake.Snapshot.ExpiresAt)
+		view.CompletionDeadline = uploadTime(intake.Snapshot.ExpiresAt.Add(uploads.CompletionGrace))
+	}
+	return uploadResponse(map[string]any{"upload": view}).WithStatus(http.StatusCreated)
 }
 
 // startChunkIntake creates or replays the durable chunk intake for one proxy

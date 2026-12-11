@@ -599,6 +599,17 @@ func TestReserveStartsOneChunkIntakeForProxyReservation(t *testing.T) {
 	if strings.Contains(response.Body, record.Snapshot.SpoolToken) {
 		t.Fatalf("reservation response exposed the spool token: %s", response.Body)
 	}
+	// The browser stops chunking at the deadline it is given, so the proxy
+	// reservation must advertise the intake window instead of the reservation's
+	// short URL lifetime.
+	advertised := uploadViewBody(t, response)["expires_at"]
+	want := record.Snapshot.ExpiresAt.UTC().Format(time.RFC3339)
+	if advertised != want {
+		t.Fatalf("advertised expiry = %v, want the intake deadline %s", advertised, want)
+	}
+	if !record.Snapshot.ExpiresAt.After(reservation.ExpiresAt) {
+		t.Fatalf("intake deadline %v does not outlive the reservation expiry %v", record.Snapshot.ExpiresAt, reservation.ExpiresAt)
+	}
 }
 
 func TestRepeatedReserveDoesNotCreateSecondChunkIntake(t *testing.T) {
