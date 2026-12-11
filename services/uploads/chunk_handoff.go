@@ -3,6 +3,7 @@ package uploads
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -142,6 +143,115 @@ func (r ChunkIntakeRecord) AbortStaging(now time.Time, ownerToken string) (Chunk
 		return r, err
 	}
 
+	r.StagingLease = nil
+
+	return r, nil
+}
+
+// FinishIntake verifies that the committed chunks exactly cover the pinned
+// size, clears staging, and hands the intake off as one queued job. An empty
+// upload is complete with no chunks. Finishing an already queued record is an
+// idempotent success that keeps its original handoff time.
+func (r ChunkIntakeRecord) FinishIntake(now time.Time) (ChunkIntakeRecord, error) {
+	switch r.Status {
+	case ChunkIntakeReceiving:
+		if r.Expired(now) {
+			return r, fmt.Errorf("%w: deadline was %v", ErrChunkIntakeExpired, r.Snapshot.ExpiresAt)
+		}
+	case ChunkIntakeQueued:
+		return r, VerifyChunkManifest(r.Snapshot.SizeBytes, r.Manifest)
+	default:
+		return r, fmt.Errorf("%w: finish from %q", ErrChunkIntakeState, r.Status)
+	}
+	if err := VerifyChunkManifest(r.Snapshot.SizeBytes, r.Manifest); err != nil {
+		return r, err
+	}
+
+	r.Status = ChunkIntakeQueued
+	r.StagingLease = nil
+	r.Handoff = &ChunkIntakeHandoff{QueuedAt: now}
+
+	return r, nil
+}
+
+// ClaimProviderWrite moves a queued intake to transferring and records the one
+// permitted provider write. A second claim, a claim before handoff, and a
+// claim after any other status are refused. An expired staging lease never
+// authorizes this claim: handoff must have released staging first.
+func (r ChunkIntakeRecord) ClaimProviderWrite(now time.Time) (ChunkIntakeRecord, error) {
+	if r.Status != ChunkIntakeQueued {
+		return r, fmt.Errorf("%w: provider write claim from %q", ErrChunkIntakeState, r.Status)
+	}
+	if r.StagingLease != nil {
+		return r, fmt.Errorf("%w: staging lease is still present", ErrChunkIntakeState)
+	}
+
+	r.Status = ChunkIntakeTransferring
+	r.ProviderClaim = &ChunkProviderClaim{ClaimedAt: now}
+
+	return r, nil
+}
+
+// MarkVerified records a verified provider object. Only a claimed,
+// transferring intake may be verified.
+func (r ChunkIntakeRecord) MarkVerified() (ChunkIntakeRecord, error) {
+	if r.Status != ChunkIntakeTransferring {
+		return r, fmt.Errorf("%w: verified from %q", ErrChunkIntakeState, r.Status)
+	}
+
+	r.Status = ChunkIntakeVerified
+
+	return r, nil
+}
+
+// MarkFailed records a terminal failure with a non-empty code. Non-terminal
+// intake may fail, including unconfirmed intake that reconciliation resolved as
+// failed. Terminal intake stays terminal.
+func (r ChunkIntakeRecord) MarkFailed(code string) (ChunkIntakeRecord, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return r, fmt.Errorf("%w: failure code is required", ErrInvalidChunkIntake)
+	}
+	switch r.Status {
+	case ChunkIntakeReceiving, ChunkIntakeQueued, ChunkIntakeTransferring, ChunkIntakeUnconfirmed:
+	default:
+		return r, fmt.Errorf("%w: failure from %q", ErrChunkIntakeState, r.Status)
+	}
+
+	r.Status = ChunkIntakeFailed
+	r.FailureCode = code
+	r.StagingLease = nil
+
+	return r, nil
+}
+
+// MarkUnconfirmed records an ambiguous provider outcome after a claimed write.
+// The intake stays visible for reconciliation and is never automatically
+// re-sent.
+func (r ChunkIntakeRecord) MarkUnconfirmed() (ChunkIntakeRecord, error) {
+	if r.Status != ChunkIntakeTransferring {
+		return r, fmt.Errorf("%w: unconfirmed from %q", ErrChunkIntakeState, r.Status)
+	}
+
+	r.Status = ChunkIntakeUnconfirmed
+
+	return r, nil
+}
+
+// Cancel records a local cancel before any provider write claim. Once a write
+// can be in flight, cancellation cannot promise remote deletion.
+func (r ChunkIntakeRecord) Cancel(now time.Time) (ChunkIntakeRecord, error) {
+	if !r.Status.Cancellable() {
+		return r, fmt.Errorf("%w: cancel from %q", ErrChunkIntakeState, r.Status)
+	}
+	if r.ProviderClaim != nil {
+		return r, fmt.Errorf("%w: cancel after a provider write claim", ErrChunkIntakeState)
+	}
+	if r.Expired(now) {
+		return r, fmt.Errorf("%w: deadline was %v", ErrChunkIntakeExpired, r.Snapshot.ExpiresAt)
+	}
+
+	r.Status = ChunkIntakeCancelled
 	r.StagingLease = nil
 
 	return r, nil
