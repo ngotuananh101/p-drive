@@ -31,8 +31,7 @@ func (dbUploadReader) UploadPolicy(ctx context.Context, userID, connectionID int
 	}
 	return UploadPolicy{
 		Provider: row.Provider, Status: row.Status,
-		DirectUpload:   cloudstorage.DirectUploadEnabled(row.Settings),
-		MaxUploadBytes: cloudstorage.UploadLimit(row.Settings),
+		DirectUpload: cloudstorage.DirectUploadEnabled(row.Settings),
 	}, nil
 }
 

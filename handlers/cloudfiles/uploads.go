@@ -23,10 +23,9 @@ import (
 // UploadPolicy is the connection snapshot needed before a new upload or a new
 // capability is authorized. It never contains credential material.
 type UploadPolicy struct {
-	Provider       string
-	Status         string
-	DirectUpload   bool
-	MaxUploadBytes int64
+	Provider     string
+	Status       string
+	DirectUpload bool
 }
 
 // UploadReader reads the owned connection policy, the pinned parent reference,
@@ -334,12 +333,8 @@ func (h *UploadHandlers) Body(r *web.Request) *web.Response {
 	if err := uploadReservationStatusError(reservation); err != nil {
 		return uploadFailure(err)
 	}
-	policy, err := h.activePolicy(r, userID, connectionID)
-	if err != nil {
+	if _, err := h.activePolicy(r, userID, connectionID); err != nil {
 		return uploadFailure(err)
-	}
-	if policy.MaxUploadBytes > 0 && reservation.SizeBytes > policy.MaxUploadBytes {
-		return uploadFailure(uploads.ErrUploadTooLarge)
 	}
 	if !reservation.Live(h.now(r)) {
 		return uploadFailure(uploads.ErrReservationExpired)
@@ -536,9 +531,6 @@ func (h *UploadHandlers) requireMultipartCapability(ctx context.Context, userID,
 	if policy.Provider != "s3" || !policy.DirectUpload {
 		return errDirectUploadDisabled
 	}
-	if policy.MaxUploadBytes > 0 && reservation.SizeBytes > policy.MaxUploadBytes {
-		return uploads.ErrUploadTooLarge
-	}
 	if err := uploadReservationStatusError(reservation); err != nil {
 		return err
 	}
@@ -670,8 +662,6 @@ func uploadFailureCode(err error) (string, int) {
 		return "destination_pending", http.StatusConflict
 	case errors.Is(err, uploads.ErrIdempotencyConflict):
 		return "idempotency_conflict", http.StatusConflict
-	case errors.Is(err, uploads.ErrUploadTooLarge):
-		return "too_large", http.StatusRequestEntityTooLarge
 	case errors.Is(err, uploads.ErrReservationExpired):
 		return "expired", http.StatusGone
 	case errors.Is(err, uploads.ErrReservationCompleted):

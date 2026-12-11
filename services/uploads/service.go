@@ -3,7 +3,6 @@ package uploads
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"app/services/cloudstorage"
@@ -34,13 +33,10 @@ func NewService(store Store) *Service {
 // work blocks a new reservation, and a pending row for the same destination
 // blocks a different idempotency key.
 //
-// A new upload is checked against the locked connection's max_upload_bytes
-// setting and fails with ErrUploadTooLarge before a nonce or row is created. A
-// replay returns the original row without re-checking the current limit, so it
-// never authorizes a new body read or part URL by itself: before signing any
-// URL or streaming the body, the handler must compare the current setting
-// (cloudstorage.UploadLimit) with the reservation size and refuse a transfer
-// whose policy shrank.
+// A new upload is bounded only by the provider object ceiling and the
+// transport's own limits. A legacy max_upload_bytes value in the connection
+// settings is inert data and must not reject a request; a replay returns the
+// original row without re-reading the settings as a policy.
 func (s *Service) Reserve(ctx context.Context, command ReserveCommand) (Reservation, error) {
 	command, plan, err := validateReserveCommand(command)
 	if err != nil {
@@ -84,13 +80,6 @@ func (s *Service) Reserve(ctx context.Context, command ReserveCommand) (Reservat
 			// caller must inspect Live before issuing another URL.
 			reservation = existing
 			return nil
-		}
-		// Enforce the connection's current transfer limit for every new upload.
-		// Zero (including legacy/malformed settings) means no pDrive ceiling; the
-		// provider's object limit still applies. This check runs before a nonce
-		// or row exists and under the same connection lock as the settings read.
-		if limit := cloudstorage.UploadLimit(connection.Settings); limit > 0 && command.SizeBytes > limit {
-			return fmt.Errorf("%w: %d bytes exceeds the connection limit of %d", ErrUploadTooLarge, command.SizeBytes, limit)
 		}
 		expiry, err := reservationExpiry(now, command.TTL, connection.CredentialExpiresAt, command.Transport)
 		if err != nil {

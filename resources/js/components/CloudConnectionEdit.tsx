@@ -22,8 +22,6 @@ export type CloudEditDetails = {
     provider: CloudProvider;
     revision: string;
     detail_status?: 'unreadable' | 'unavailable';
-    // Top-level and provider-agnostic; optional for older API payloads.
-    max_upload_bytes?: number;
     s3?: CloudEditS3;
 };
 
@@ -36,10 +34,9 @@ export type CloudUpdateRequest = {
     secret_key?: string;
     direct_download?: boolean;
     direct_upload?: boolean;
-    max_upload_bytes?: number;
 };
 
-export type CloudEditField = 'name' | 'revision' | 'access_key' | 'secret_key' | 'max_upload_bytes' | 'direct_upload';
+export type CloudEditField = 'name' | 'revision' | 'access_key' | 'secret_key' | 'direct_upload';
 
 export type CloudEditErrorCode =
     | 'invalid'
@@ -71,7 +68,6 @@ export type CloudEditSession = {
     accessKey: string;
     secretKey: string;
     directDownload: boolean;
-    maxUploadBytes: string;
     directUpload: boolean;
     fieldError: CloudEditField | null;
     formError: CloudEditErrorCode | null;
@@ -86,9 +82,6 @@ export type CloudEditLoadState =
 export type CloudEditRotationState = 'available' | 'temporary' | 'inactive' | 'unreadable' | 'unavailable' | 'none';
 
 const providers: CloudProvider[] = ['google', 'onedrive', 'dropbox', 's3'];
-// cloudstorage.MaxUploadObjectBytes: the provider object ceiling and the
-// upper bound the edit API accepts for a connection's max_upload_bytes.
-export const MAX_UPLOAD_BYTES = 5_497_558_138_880;
 const fieldClass = 'min-w-0 gap-1.5';
 const noticeClass = 'text-xs text-auth-muted';
 const errorClass = 'text-xs text-danger';
@@ -107,22 +100,8 @@ function isCloudEditField(value: unknown): value is CloudEditField {
         value === 'revision' ||
         value === 'access_key' ||
         value === 'secret_key' ||
-        value === 'max_upload_bytes' ||
         value === 'direct_upload'
     );
-}
-
-function isUploadLimit(value: unknown): value is number {
-    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_UPLOAD_BYTES;
-}
-
-// The draft input is a string so the form can reject fractions, exponents and
-// signs before the PATCH serializer turns the value into a JSON integer.
-export function parseUploadLimit(value: string): number | null {
-    const trimmed = value.trim();
-    if (!/^\d+$/.test(trimmed)) return null;
-    const parsed = Number(trimmed);
-    return isUploadLimit(parsed) ? parsed : null;
 }
 
 // S3 settings edits need readable credentials. If the payload reports an
@@ -141,15 +120,13 @@ export function cloudEditUploadSettingsBlocked(
 
 export function parseCloudEditDetails(value: unknown): CloudEditDetails | null {
     if (!isRecord(value)) return null;
-    const { id, display_name, provider, revision, detail_status, max_upload_bytes, s3 } = value;
+    const { id, display_name, provider, revision, detail_status, s3 } = value;
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return null;
     if (typeof display_name !== 'string' || !display_name.trim()) return null;
     if (!isProvider(provider)) return null;
     if (typeof revision !== 'string' || !revision.trim()) return null;
-    if (max_upload_bytes !== undefined && !isUploadLimit(max_upload_bytes)) return null;
 
     const details: CloudEditDetails = { id, display_name, provider, revision };
-    if (max_upload_bytes !== undefined) details.max_upload_bytes = max_upload_bytes;
     if (detail_status !== undefined) {
         if (provider !== 's3') return details;
         if (detail_status !== 'unreadable' && detail_status !== 'unavailable') return null;
@@ -302,7 +279,6 @@ export function buildCloudUpdateRequest(
     accessKey: string,
     secretKey: string,
     directDownload: boolean = details.s3?.direct_download ?? false,
-    maxUploadBytes: number = details.max_upload_bytes ?? 0,
     directUpload: boolean = details.s3?.direct_upload ?? false,
     uploadSettingsBlocked: boolean = false,
 ): CloudUpdateRequest {
@@ -318,11 +294,8 @@ export function buildCloudUpdateRequest(
     if (!settingsBlocked && details.s3 && directDownload !== details.s3.direct_download) {
         request.direct_download = directDownload;
     }
-    // max_upload_bytes is top-level and provider-agnostic; direct_upload is an
-    // S3-only setting nested in the read payload but top-level on the PATCH.
-    if (!settingsBlocked && maxUploadBytes !== (details.max_upload_bytes ?? 0)) {
-        request.max_upload_bytes = maxUploadBytes;
-    }
+    // direct_upload is an S3-only setting nested in the read payload but
+    // top-level on the PATCH.
     if (!settingsBlocked && details.s3 && directUpload !== (details.s3.direct_upload ?? false)) {
         request.direct_upload = directUpload;
     }
@@ -356,7 +329,6 @@ export function initialCloudEditSession(): CloudEditSession {
         accessKey: '',
         secretKey: '',
         directDownload: false,
-        maxUploadBytes: '0',
         directUpload: false,
         fieldError: null,
         formError: null,
@@ -371,7 +343,6 @@ export function loadedCloudEditSession(details: CloudEditDetails): CloudEditSess
         accessKey: '',
         secretKey: '',
         directDownload: details.s3?.direct_download ?? false,
-        maxUploadBytes: String(details.max_upload_bytes ?? 0),
         directUpload: details.s3?.direct_upload ?? false,
         fieldError: null,
         formError: null,
@@ -383,7 +354,6 @@ export function resetBlockedUploadSettings(session: CloudEditSession, resetDirec
     return {
         ...session,
         directDownload: resetDirectDownload ? (session.details?.s3?.direct_download ?? false) : session.directDownload,
-        maxUploadBytes: String(session.details?.max_upload_bytes ?? 0),
         directUpload: session.details?.s3?.direct_upload ?? false,
     };
 }
@@ -534,7 +504,6 @@ export function CloudEditForm({
     onAccessKeyChange,
     onSecretKeyChange,
     onDirectDownloadChange,
-    onMaxUploadBytesChange,
     onDirectUploadChange,
     onSubmit,
     onClose,
@@ -551,7 +520,6 @@ export function CloudEditForm({
     onAccessKeyChange: (value: string) => void;
     onSecretKeyChange: (value: string) => void;
     onDirectDownloadChange: (value: boolean) => void;
-    onMaxUploadBytesChange?: (value: string) => void;
     onDirectUploadChange?: (value: boolean) => void;
     onSubmit: (event: FormEvent<HTMLFormElement>) => void;
     onClose: () => void;
@@ -634,33 +602,6 @@ export function CloudEditForm({
                             )}
                         </TextField>
 
-                        {uploadSettingsEnabled && (
-                            <TextField
-                                name="max_upload_bytes"
-                                value={session.maxUploadBytes}
-                                onChange={(value) => onMaxUploadBytesChange?.(value)}
-                                isDisabled={settingsLocked}
-                                isInvalid={session.fieldError === 'max_upload_bytes'}
-                                className={fieldClass}
-                            >
-                                <Label className="text-xs font-bold">{t('cloudEdit.maxUploadBytes')}</Label>
-                                <Input
-                                    id="cloud-edit-max-upload-bytes"
-                                    inputMode="numeric"
-                                    autoComplete="off"
-                                    aria-describedby="cloud-edit-max-upload-bytes-hint"
-                                    className="pdrive-input"
-                                />
-                                <p id="cloud-edit-max-upload-bytes-hint" className={noticeClass}>
-                                    {t('cloudEdit.maxUploadBytesHint')}
-                                </p>
-                                {session.fieldError === 'max_upload_bytes' && (
-                                    <FieldError className={errorClass}>
-                                        {t('cloudEdit.maxUploadBytesInvalid')}
-                                    </FieldError>
-                                )}
-                            </TextField>
-                        )}
 
                         {s3 && (
                             <>
@@ -982,12 +923,6 @@ export function CloudConnectionEditDialog({
             return;
         }
 
-        const maxUploadBytes = parseUploadLimit(session.maxUploadBytes);
-        if (maxUploadBytes === null) {
-            setSession((current) => ({ ...current, fieldError: 'max_upload_bytes', formError: null }));
-            return;
-        }
-
         const rotation = cloudEditRotationState(connection, details, session.rotationBlocked);
         let accessKey = '';
         let secretKey = '';
@@ -1013,7 +948,6 @@ export function CloudConnectionEditDialog({
             accessKey,
             secretKey,
             session.directDownload,
-            maxUploadBytes,
             session.directUpload,
             uploadSettingsEnabled && cloudEditUploadSettingsBlocked(details, session.rotationBlocked),
         );
@@ -1106,9 +1040,6 @@ export function CloudConnectionEditDialog({
                             }
                             onDirectDownloadChange={(value) =>
                                 setSession((current) => ({ ...current, directDownload: value }))
-                            }
-                            onMaxUploadBytesChange={(value) =>
-                                setSession((current) => ({ ...current, maxUploadBytes: value }))
                             }
                             onDirectUploadChange={(value) =>
                                 setSession((current) => ({ ...current, directUpload: value }))

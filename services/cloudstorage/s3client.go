@@ -28,7 +28,10 @@ type S3Settings struct {
 	SkipTLSVerify   bool   `json:"skip_tls_verify"`
 	DirectDownload  bool   `json:"direct_download"`
 	DirectUpload    bool   `json:"direct_upload"`
-	MaxUploadBytes  int64  `json:"max_upload_bytes"`
+	// MaxUploadBytes is legacy persisted data. It stays in the JSON shape so
+	// existing plaintext and sealed settings keep matching, but no policy reads,
+	// exposes, or enforces it.
+	MaxUploadBytes int64 `json:"max_upload_bytes"`
 }
 
 type S3Credentials struct {

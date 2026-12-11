@@ -8,8 +8,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"app/services/cloudstorage"
 )
 
 var testNow = time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
@@ -1376,89 +1374,6 @@ func TestBeginMultipartSessionReadsClockInsideLock(t *testing.T) {
 	stored, _ := f.store.reservation(reservation.ID)
 	if stored.Status != StatusExpired || stored.InitiationAttemptedAt != nil {
 		t.Fatalf("reservation = %+v, want expired without an initiation claim", stored)
-	}
-}
-
-func TestReserveEnforcesConnectionUploadLimit(t *testing.T) {
-	tests := []struct {
-		name     string
-		settings string
-		size     int64
-		wantErr  error
-	}{
-		{"default zero is unlimited", `{}`, 4096, nil},
-		{"explicit zero is unlimited", `{"max_upload_bytes":0}`, 4096, nil},
-		{"malformed legacy setting is unlimited", `{"max_upload_bytes":"1024"}`, 4096, nil},
-		{"exact limit is allowed", `{"max_upload_bytes":4096}`, 4096, nil},
-		{"over limit is rejected", `{"max_upload_bytes":4096}`, 4097, ErrUploadTooLarge},
-		{"stored value above provider max preserves provider max", `{"max_upload_bytes":9223372036854775807}`, cloudstorage.MaxUploadObjectBytes, nil},
-		{"provider object limit still applies", `{}`, cloudstorage.MaxUploadObjectBytes + 1, ErrInvalidReservation},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			f := newFixture(t)
-			f.store.connection.Settings = test.settings
-			_, err := f.reserve(ReserveCommand{
-				Transport: TransportProxy, Name: "limited.txt", SizeBytes: test.size,
-				ContentType: "text/plain", IdempotencyKey: f.nextKey(),
-			})
-			if test.wantErr == nil {
-				if err != nil {
-					t.Fatalf("Reserve() error = %v", err)
-				}
-				return
-			}
-			requireError(t, err, test.wantErr)
-			if f.store.count() != 0 {
-				t.Fatal("an over-limit upload must not create a reservation")
-			}
-			if f.nonces != 0 {
-				t.Fatal("an over-limit upload must be rejected before a nonce is created")
-			}
-		})
-	}
-}
-
-func TestReserveUploadLimitIsPerConnectionAndProvider(t *testing.T) {
-	for _, provider := range []string{"google", "onedrive", "dropbox", "s3"} {
-		t.Run(provider, func(t *testing.T) {
-			limited := newFixture(t)
-			limited.store.connection.Provider = provider
-			limited.store.connection.Settings = `{"max_upload_bytes":10,"direct_download":true}`
-			_, err := limited.reserve(ReserveCommand{
-				Transport: TransportProxy, Name: "denied.txt", SizeBytes: 11,
-				ContentType: "text/plain", IdempotencyKey: "denied",
-			})
-			requireError(t, err, ErrUploadTooLarge)
-
-			unlimited := newFixture(t)
-			unlimited.store.connection.Provider = provider
-			unlimited.store.connection.Settings = `{"direct_download":true}`
-			if _, err := unlimited.reserve(ReserveCommand{
-				Transport: TransportProxy, Name: "allowed.txt", SizeBytes: 11,
-				ContentType: "text/plain", IdempotencyKey: "allowed",
-			}); err != nil {
-				t.Fatalf("Reserve() without a limit error = %v", err)
-			}
-		})
-	}
-}
-
-func TestReserveReplayDoesNotReauthorizeUnderAShrunkLimit(t *testing.T) {
-	f := newFixture(t)
-	f.store.connection.Settings = `{"max_upload_bytes":10}`
-	command := ReserveCommand{Transport: TransportProxy, Name: "kept.txt", SizeBytes: 10, ContentType: "text/plain", IdempotencyKey: "kept"}
-	first := f.mustReserve(command)
-
-	f.store.connection.Settings = `{"max_upload_bytes":5}`
-	replay := f.mustReserve(command)
-	if replay.ID != first.ID {
-		t.Fatalf("replay = %+v, want the original reservation", replay)
-	}
-	// The replay returns the row so the handler can re-check policy before
-	// issuing a body read or URL; it is not a new authorization.
-	if replay.SizeBytes != 10 || replay.Status != StatusPending {
-		t.Fatalf("replay = %+v, want the original pending size", replay)
 	}
 }
 

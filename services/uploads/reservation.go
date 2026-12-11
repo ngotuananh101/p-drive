@@ -258,7 +258,6 @@ var (
 	ErrParentStale          = errors.New("upload parent folder changed after reservation")
 	ErrUniqueConflict       = errors.New("upload reservation conflicts with an existing reservation")
 	ErrUploadPending        = errors.New("an upload reservation is pending")
-	ErrUploadTooLarge       = errors.New("upload exceeds the connection maximum file size")
 )
 
 // ReserveCommand asks for one durable destination reservation.

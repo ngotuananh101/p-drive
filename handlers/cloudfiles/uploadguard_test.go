@@ -157,8 +157,8 @@ func TestRawUploadGuardAcceptsExactBoundaryAndKeepsParserLimitsFinite(t *testing
 	if got := probe.entryReads.Load(); got != 0 {
 		t.Fatalf("guard read the body %d times before the handler", got)
 	}
-	if got := probe.bodyLimit.Load(); got != 10 {
-		t.Fatalf("effective Body limit = %d, want 10", got)
+	if got := probe.bodyLimit.Load(); got != cloudstorage.MaxUploadObjectBytes {
+		t.Fatalf("effective Body limit = %d, want the provider object ceiling", got)
 	}
 	if got := probe.uploadsLimit.Load(); got != 16<<20 {
 		t.Fatalf("Uploads limit = %d, want the 16 MiB static default", got)
@@ -167,7 +167,7 @@ func TestRawUploadGuardAcceptsExactBoundaryAndKeepsParserLimitsFinite(t *testing
 
 func TestRawUploadGuardRejectsOverLimitBeforeReadingTheBody(t *testing.T) {
 	probe := &rawUploadProbe{}
-	source := newCountingBody("12345678901")
+	source := newCountingBody("x")
 	client := newRawUploadStack(t,
 		func() *models.User { return &models.User{ID: 7} },
 		rawUploadResolver(RawUploadDestination{Provider: "s3", Settings: `{"max_upload_bytes":10}`}, nil),
@@ -175,7 +175,7 @@ func TestRawUploadGuardRejectsOverLimitBeforeReadingTheBody(t *testing.T) {
 		probe.handler(source),
 	)
 
-	response := client.Do(newRawUploadRequest("application/octet-stream", source, 11))
+	response := client.Do(newRawUploadRequest("application/octet-stream", source, cloudstorage.MaxUploadObjectBytes+1))
 
 	if response.Status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d body = %s", response.Status, response.Body)
@@ -243,8 +243,8 @@ func TestRawUploadGuardAcceptsZeroLengthFile(t *testing.T) {
 	if got := probe.bytes.Load(); got != 0 {
 		t.Fatalf("handler read %d bytes, want 0", got)
 	}
-	if got := probe.bodyLimit.Load(); got != 10 {
-		t.Fatalf("effective Body limit = %d, want 10", got)
+	if got := probe.bodyLimit.Load(); got != cloudstorage.MaxUploadObjectBytes {
+		t.Fatalf("effective Body limit = %d, want the provider object ceiling", got)
 	}
 }
 
@@ -352,7 +352,7 @@ func TestRawUploadGuardResolvesTheAuthenticatedOwnerAndPathVariable(t *testing.T
 	}
 }
 
-func TestRawUploadGuardCapsAStreamedBodyAtTheEffectiveLimit(t *testing.T) {
+func TestRawUploadGuardDoesNotCapAStreamedBodyAtALegacyStoredLimit(t *testing.T) {
 	probe := &rawUploadProbe{}
 	source := newCountingBody("12345678901")
 	client := newRawUploadStack(t,
@@ -362,16 +362,13 @@ func TestRawUploadGuardCapsAStreamedBodyAtTheEffectiveLimit(t *testing.T) {
 		probe.handler(source),
 	)
 
-	response := client.Do(newRawUploadRequest("application/octet-stream", source, 5))
+	response := client.Do(newRawUploadRequest("application/octet-stream", source, 11))
 
-	if response.Status != http.StatusRequestEntityTooLarge {
+	if response.Status != http.StatusNoContent {
 		t.Fatalf("status = %d body = %s", response.Status, response.Body)
 	}
-	if got := probe.calls.Load(); got != 1 {
-		t.Fatalf("handler calls = %d, want 1", got)
-	}
-	if got := probe.bytes.Load(); got != 10 {
-		t.Fatalf("handler accepted %d bytes, want the 10-byte effective limit", got)
+	if got := probe.bytes.Load(); got != 11 {
+		t.Fatalf("handler accepted %d bytes, want the legacy limit ignored", got)
 	}
 }
 
@@ -480,29 +477,6 @@ func TestRawUploadGuardLeavesJSONAndMultipartParserLimitsAtStaticDefaults(t *tes
 	}
 	if got := probe.calls.Load(); got != 0 {
 		t.Fatalf("oversized JSON handler calls = %d, want 0", got)
-	}
-}
-
-func TestEffectiveRawUploadLimit(t *testing.T) {
-	for _, tt := range []struct {
-		name     string
-		settings string
-		want     int64
-	}{
-		{name: "missing", settings: "", want: cloudstorage.MaxUploadObjectBytes},
-		{name: "empty object", settings: `{}`, want: cloudstorage.MaxUploadObjectBytes},
-		{name: "explicit zero", settings: `{"max_upload_bytes":0}`, want: cloudstorage.MaxUploadObjectBytes},
-		{name: "malformed", settings: `not json`, want: cloudstorage.MaxUploadObjectBytes},
-		{name: "negative", settings: `{"max_upload_bytes":-1}`, want: cloudstorage.MaxUploadObjectBytes},
-		{name: "positive", settings: `{"max_upload_bytes":10}`, want: 10},
-		{name: "provider maximum", settings: `{"max_upload_bytes":5497558138880}`, want: cloudstorage.MaxUploadObjectBytes},
-		{name: "above provider maximum", settings: `{"max_upload_bytes":5497558138881}`, want: cloudstorage.MaxUploadObjectBytes},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := effectiveRawUploadLimit(tt.settings); got != tt.want {
-				t.Fatalf("effective limit = %d, want %d", got, tt.want)
-			}
-		})
 	}
 }
 

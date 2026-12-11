@@ -85,7 +85,7 @@ func (g RawUploadGuard) Handle(r *web.Request, next web.Next) *web.Response {
 	if g.Resolve == nil {
 		return web.Fail(errors.New("raw upload guard: no connection resolver"))
 	}
-	destination, err := g.Resolve(r, userID, connectionID)
+	_, err = g.Resolve(r, userID, connectionID)
 	switch {
 	case errors.Is(err, ErrRawUploadNotFound):
 		return web.Abort(http.StatusNotFound)
@@ -94,29 +94,19 @@ func (g RawUploadGuard) Handle(r *web.Request, next web.Next) *web.Response {
 	case err != nil:
 		return web.Fail(err)
 	}
-	limit := effectiveRawUploadLimit(destination.Settings)
-	if r.ContentLength > limit {
-		return web.Abortf(http.StatusRequestEntityTooLarge, "The file is larger than this connection's upload limit.")
+	// A declared length must still fit the provider object ceiling. A stored
+	// legacy max_upload_bytes value is inert data and no longer caps a request.
+	if r.ContentLength > cloudstorage.MaxUploadObjectBytes {
+		return web.Abortf(http.StatusRequestEntityTooLarge, "The file is larger than the provider object limit.")
 	}
 	// Raise only the non-multipart cap, and only after auth and media-type
 	// validation, so CSRF's pre-auth parse of JSON/multipart keeps the static
 	// 2 MiB/16 MiB limits. The value is always finite, never web.NoLimit.
 	limits := r.Limits()
-	limits.Body = limit
+	limits.Body = cloudstorage.MaxUploadObjectBytes
 	r.SetLimits(limits)
 
 	return next(r)
-}
-
-// effectiveRawUploadLimit returns the finite raw-body cap for a connection.
-// Zero means no pDrive preference; the provider object limit is still finite.
-func effectiveRawUploadLimit(settings string) int64 {
-	limit := cloudstorage.UploadLimit(settings)
-	if limit <= 0 || limit > cloudstorage.MaxUploadObjectBytes {
-		return cloudstorage.MaxUploadObjectBytes
-	}
-
-	return limit
 }
 
 func rawUploadUserID(r *web.Request) (int64, bool) {

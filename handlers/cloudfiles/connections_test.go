@@ -570,7 +570,7 @@ func TestEditConnectionDetailsReturnsFullAccessKeyWithoutSecrets(t *testing.T) {
 	}
 	got := mapKeys(fields)
 	slices.Sort(got)
-	if !slices.Equal(got, []string{"display_name", "id", "max_upload_bytes", "provider", "revision", "s3"}) {
+	if !slices.Equal(got, []string{"display_name", "id", "provider", "revision", "s3"}) {
 		t.Fatalf("fields = %v", got)
 	}
 	var s3Fields map[string]json.RawMessage
@@ -687,7 +687,7 @@ func TestEditConnectionDetailsKeepsBasicDetailsForUnreadableConfig(t *testing.T)
 	}
 	got := mapKeys(fields)
 	slices.Sort(got)
-	if !slices.Equal(got, []string{"detail_status", "display_name", "id", "max_upload_bytes", "provider", "revision"}) {
+	if !slices.Equal(got, []string{"detail_status", "display_name", "id", "provider", "revision"}) {
 		t.Fatalf("fields = %v", got)
 	}
 	if bytes.Contains(data, []byte("not-a-valid-envelope")) || bytes.Contains(data, []byte(`"s3":`)) {

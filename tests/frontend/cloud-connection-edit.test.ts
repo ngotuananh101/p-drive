@@ -478,7 +478,6 @@ test('initial session contains no details, name, revision, or credentials', () =
         accessKey: '',
         secretKey: '',
         directDownload: false,
-        maxUploadBytes: '0',
         directUpload: false,
         fieldError: null,
         formError: null,

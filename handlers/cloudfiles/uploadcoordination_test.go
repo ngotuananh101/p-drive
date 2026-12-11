@@ -265,14 +265,13 @@ func TestUpdateConnectionBlocksCredentialRotationWhileAnUploadIsPending(t *testi
 
 func TestUpdateConnectionAllowsDisplayNameAndTransferPreferenceEditsDuringUpload(t *testing.T) {
 	cipher := testConnectionCipher(t)
-	directDownload, limit := true, int64(1024)
+	directDownload := true
 	for _, tt := range []struct {
 		name    string
 		request connectionUpdateRequest
 	}{
 		{name: "display name only", request: connectionUpdateRequest{Name: "Renamed"}},
 		{name: "direct download", request: connectionUpdateRequest{Name: "Files", DirectDownload: &directDownload}},
-		{name: "upload limit", request: connectionUpdateRequest{Name: "Files", MaxUploadBytes: &limit}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			record := testS3ConnectionRecord(t, cipher, 32, 5, cloudstorage.S3Credentials{AccessKeyID: "AKIAOLD", SecretAccessKey: "old-secret"})
@@ -330,28 +329,6 @@ func TestUpdateConnectionAllowsTransferEditOnLegacySettingsDuringUpload(t *testi
 	}
 	if payload.Settings != plaintext || payload.Credentials.AccessKeyID != "AKIAOLD" {
 		t.Fatalf("sealed settings mirror diverged from the plaintext row: %#v", payload)
-	}
-}
-
-func TestUpdateConnectionAllowsUploadLimitEditForNonS3DuringUpload(t *testing.T) {
-	record := connectionRecord{
-		ID: 33, UserID: 5, Provider: "google", DisplayName: "Drive", Status: "active",
-		Settings: `{"folder_id":"root"}`, UpdatedAt: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
-	}
-	store := &fakeConnectionStore{record: record, liveReservation: true}
-	limit := int64(2048)
-
-	if _, err := updateConnection(t.Context(), store, unexpectedVerifier(t), nil, 5, 33, updateInput(record, connectionUpdateRequest{Name: "Drive", MaxUploadBytes: &limit})); err != nil {
-		t.Fatalf("non-S3 upload limit error = %v, want it allowed", err)
-	}
-	if len(store.writes) != 1 {
-		t.Fatalf("writes = %d, want 1", len(store.writes))
-	}
-	if store.writes[0].RequireIdle {
-		t.Fatal("transfer preference update required an idle connection")
-	}
-	if store.writes[0].Settings == nil || !strings.Contains(*store.writes[0].Settings, `"max_upload_bytes":2048`) {
-		t.Fatalf("settings = %v, want the upload limit written", store.writes[0].Settings)
 	}
 }
 

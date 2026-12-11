@@ -38,10 +38,9 @@ const (
 )
 
 type uploadTestPolicy struct {
-	Provider       string
-	Status         string
-	DirectUpload   bool
-	MaxUploadBytes int64
+	Provider     string
+	Status       string
+	DirectUpload bool
 }
 
 type fakeUploadReader struct {
@@ -64,7 +63,7 @@ func (r *fakeUploadReader) UploadPolicy(context.Context, int64, int64) (UploadPo
 	}
 	return UploadPolicy{
 		Provider: r.policy.Provider, Status: r.policy.Status,
-		DirectUpload: r.policy.DirectUpload, MaxUploadBytes: r.policy.MaxUploadBytes,
+		DirectUpload: r.policy.DirectUpload,
 	}, nil
 }
 
@@ -395,9 +394,9 @@ func uploadViewBody(t *testing.T, response *webtest.Response) map[string]any {
 	return view
 }
 
-func activeUploadReader(provider string, direct bool, limit int64) *fakeUploadReader {
+func activeUploadReader(provider string, direct bool) *fakeUploadReader {
 	return &fakeUploadReader{
-		policy:    uploadTestPolicy{Provider: provider, Status: "active", DirectUpload: direct, MaxUploadBytes: limit},
+		policy:    uploadTestPolicy{Provider: provider, Status: "active", DirectUpload: direct},
 		parentRef: "docs/",
 	}
 }
@@ -420,7 +419,7 @@ func TestReserveChoosesMultipartOnlyForEnabledS3(t *testing.T) {
 		{name: "non-s3 proxy", provider: "google", direct: false, size: 4, wantStatus: http.StatusCreated, wantKind: uploads.TransportProxy, calls: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			reader := activeUploadReader(tt.provider, tt.direct, 0)
+			reader := activeUploadReader(tt.provider, tt.direct)
 			reservation := multipartReservation()
 			if tt.wantKind == uploads.TransportProxy {
 				reservation = proxyReservation()
@@ -506,20 +505,13 @@ func TestReserveRejectsInactiveOrForeignConnectionsBeforeState(t *testing.T) {
 	}
 }
 
-func TestReserveMapsPolicyLimitsAndMalformedInput(t *testing.T) {
-	reader := activeUploadReader("s3", true, 1024)
+func TestReserveMapsMalformedInput(t *testing.T) {
+	reader := activeUploadReader("s3", true)
 	service := &fakeUploadService{reserveFn: func(context.Context, uploads.ReserveCommand) (uploads.Reservation, error) {
-		return uploads.Reservation{}, uploads.ErrUploadTooLarge
+		return uploads.Reservation{}, uploads.ErrReservationNotFound
 	}}
 	handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{})
 	client := newUploadTestClient(t, handlers)
-
-	response := client.PostJSON(uploadReservePath, map[string]any{
-		"name": "report.pdf", "size_bytes": 2048, "content_type": "application/pdf", "idempotency_key": "idem-1",
-	})
-	if response.Status != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body, `"code":"too_large"`) {
-		t.Fatalf("limit response = %d %s", response.Status, response.Body)
-	}
 
 	request := httptest.NewRequest(http.MethodPost, uploadReservePath, strings.NewReader("{"))
 	request.Header.Set("Content-Type", "application/json")
@@ -569,7 +561,7 @@ func TestSignPartClaimsOneSessionAttachesThenSigns(t *testing.T) {
 		},
 	}
 	transport := &fakeMultipartTransport{}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{multipart: transport})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.PostJSON(uploadPartsPath, map[string]any{"part_number": 2})
@@ -610,7 +602,7 @@ func TestSignPartReusesAnAttachedSessionWithoutInitiatingAgain(t *testing.T) {
 		stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return reservation, nil },
 	}
 	transport := &fakeMultipartTransport{}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{multipart: transport})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.PostJSON(uploadPartsPath, map[string]any{"part_number": 1})
@@ -634,7 +626,7 @@ func TestSignPartRefusesAmbiguousInitiationAndNeverStartsASecondSession(t *testi
 		},
 	}
 	transport := &fakeMultipartTransport{}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{multipart: transport})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.PostJSON(uploadPartsPath, map[string]any{"part_number": 1})
@@ -646,7 +638,7 @@ func TestSignPartRefusesAmbiguousInitiationAndNeverStartsASecondSession(t *testi
 	}
 }
 
-func TestSignPartRevalidatesPolicyParentLimitAndLivenessBeforeProviderWork(t *testing.T) {
+func TestSignPartRevalidatesPolicyParentAndLivenessBeforeProviderWork(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		mutate    func(*uploads.Reservation, *fakeUploadReader)
@@ -655,7 +647,6 @@ func TestSignPartRevalidatesPolicyParentLimitAndLivenessBeforeProviderWork(t *te
 		wantCalls int32
 	}{
 		{name: "direct upload disabled", mutate: func(_ *uploads.Reservation, reader *fakeUploadReader) { reader.policy.DirectUpload = false }, status: http.StatusConflict, code: "direct_upload_disabled"},
-		{name: "limit shrank", mutate: func(_ *uploads.Reservation, reader *fakeUploadReader) { reader.policy.MaxUploadBytes = 1024 }, status: http.StatusRequestEntityTooLarge, code: "too_large"},
 		{name: "parent stale", mutate: func(_ *uploads.Reservation, reader *fakeUploadReader) { reader.parentRef = "moved/" }, status: http.StatusConflict, code: "parent_stale"},
 		{name: "expired", mutate: func(reservation *uploads.Reservation, _ *fakeUploadReader) {
 			reservation.ExpiresAt = uploadTestNow.Add(-time.Second)
@@ -667,7 +658,7 @@ func TestSignPartRevalidatesPolicyParentLimitAndLivenessBeforeProviderWork(t *te
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			reservation := multipartReservation()
-			reader := activeUploadReader("s3", true, 0)
+			reader := activeUploadReader("s3", true)
 			tt.mutate(&reservation, reader)
 			service := &fakeUploadService{
 				stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return reservation, nil },
@@ -777,7 +768,7 @@ func TestFinalizeMultipartWinnerListsCompletesThenIndexes(t *testing.T) {
 			return multipartObject(), nil
 		},
 	}
-	reader := activeUploadReader("s3", true, 0)
+	reader := activeUploadReader("s3", true)
 	reader.item = uploadTestItem()
 	handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
@@ -829,7 +820,7 @@ func TestFinalizeReplayOnlyStatsAndReconciles(t *testing.T) {
 			return multipartObject(), nil
 		},
 	}
-	reader := activeUploadReader("s3", true, 0)
+	reader := activeUploadReader("s3", true)
 	reader.item = uploadTestItem()
 	handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
@@ -871,7 +862,7 @@ func TestFinalizeReplayDoesNotDemoteOnMissingOrUnrelatedObject(t *testing.T) {
 				stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return reservation, nil },
 			}
 			transport := &fakeMultipartTransport{statFn: tt.stat}
-			handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{multipart: transport})
+			handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{multipart: transport})
 			client := newUploadTestClient(t, handlers)
 
 			response := client.PostJSON(uploadFinalizePath, map[string]any{})
@@ -902,7 +893,7 @@ func TestFinalizeWinnerValidatesBrowserPartsBeforeCompletion(t *testing.T) {
 			return uploadPlanParts(), nil
 		},
 	}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{multipart: transport})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.PostJSON(uploadFinalizePath, map[string]any{"parts": []map[string]any{
@@ -930,7 +921,7 @@ func TestFinalizeCompletedReplayReturnsTheSameItemWithoutProviderCalls(t *testin
 		},
 	}
 	transport := &fakeMultipartTransport{}
-	reader := activeUploadReader("s3", true, 0)
+	reader := activeUploadReader("s3", true)
 	reader.item = uploadTestItem()
 	handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
@@ -963,7 +954,7 @@ func TestFinalizeProxyReadsBackWithoutWriting(t *testing.T) {
 	stream := &fakeStreamTransport{statFn: func(context.Context, uploads.Reservation) (uploads.ObjectMetadata, error) {
 		return proxyObject(), nil
 	}}
-	reader := activeUploadReader("s3", false, 0)
+	reader := activeUploadReader("s3", false)
 	reader.item = uploadTestItem()
 	handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{stream: stream})
 	client := newUploadTestClient(t, handlers)
@@ -986,7 +977,7 @@ func TestFinalizeRequiresACompletionClaimBeforeProxyReadback(t *testing.T) {
 		stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return reservation, nil },
 	}
 	stream := &fakeStreamTransport{}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false, 0), &uploadTransportRecorder{stream: stream})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false), &uploadTransportRecorder{stream: stream})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.PostJSON(uploadFinalizePath, map[string]any{})
@@ -1017,7 +1008,7 @@ func TestFinalizeMapsTerminalReservationStates(t *testing.T) {
 			service := &fakeUploadService{
 				stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return reservation, nil },
 			}
-			handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{})
+			handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{})
 			client := newUploadTestClient(t, handlers)
 
 			response := client.PostJSON(uploadFinalizePath, map[string]any{})
@@ -1078,7 +1069,7 @@ func TestRawBodyWritesExactlyOnceAfterClaimAndIndexes(t *testing.T) {
 		},
 	}
 	stream := &fakeStreamTransport{}
-	reader := activeUploadReader("s3", false, 0)
+	reader := activeUploadReader("s3", false)
 	reader.item = uploadTestItem()
 	handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{stream: stream})
 	client := newUploadTestClient(t, handlers)
@@ -1106,7 +1097,7 @@ func TestRawBodyReplayNeverReadsTheBodyOrWrites(t *testing.T) {
 		},
 	}
 	stream := &fakeStreamTransport{}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false, 0), &uploadTransportRecorder{stream: stream})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false), &uploadTransportRecorder{stream: stream})
 	client := newUploadTestClient(t, handlers)
 	body := newUploadBodyReader("0123456789")
 
@@ -1129,21 +1120,19 @@ func TestRawBodyRejectsFramingBeforeClaimOrRead(t *testing.T) {
 		contentType   string
 		contentLength int64
 		reservation   uploads.Reservation
-		limit         int64
 		status        int
 		code          string
 	}{
 		{name: "content length mismatch", contentType: "application/octet-stream", contentLength: 9, reservation: proxyReservation(), status: http.StatusUnprocessableEntity, code: "content_length_mismatch"},
 		{name: "wrong media type", contentType: "text/plain", contentLength: 10, reservation: proxyReservation(), status: http.StatusUnsupportedMediaType, code: "unsupported_media_type"},
 		{name: "multipart reservation", contentType: "application/octet-stream", contentLength: 10, reservation: multipartReservation(), status: http.StatusUnprocessableEntity, code: "unsupported_transport"},
-		{name: "policy limit shrank", contentType: "application/octet-stream", contentLength: 10, reservation: proxyReservation(), limit: 5, status: http.StatusRequestEntityTooLarge, code: "too_large"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			service := &fakeUploadService{
 				stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return tt.reservation, nil },
 			}
 			stream := &fakeStreamTransport{}
-			handlers := newUploadTestHandlers(service, activeUploadReader("s3", false, tt.limit), &uploadTransportRecorder{stream: stream})
+			handlers := newUploadTestHandlers(service, activeUploadReader("s3", false), &uploadTransportRecorder{stream: stream})
 			client := newUploadTestClient(t, handlers)
 			body := newUploadBodyReader("0123456789")
 
@@ -1170,7 +1159,7 @@ func TestRawBodyRequiresAResolvedTransportBeforeClaim(t *testing.T) {
 	service := &fakeUploadService{
 		stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return reservation, nil },
 	}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false, 0), &uploadTransportRecorder{})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false), &uploadTransportRecorder{})
 	client := newUploadTestClient(t, handlers)
 	body := newUploadBodyReader("0123456789")
 
@@ -1197,7 +1186,7 @@ func TestRawBodyAmbiguousWriteReportsWithoutFinalizing(t *testing.T) {
 	stream := &fakeStreamTransport{writeFn: func(context.Context, uploads.Reservation, io.Reader) (uploads.ObjectMetadata, error) {
 		return uploads.ObjectMetadata{}, errors.Join(uploads.ErrAmbiguousOutcome, context.DeadlineExceeded)
 	}}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false, 0), &uploadTransportRecorder{stream: stream})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false), &uploadTransportRecorder{stream: stream})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.Do(uploadBodyRequest("application/octet-stream", newUploadBodyReader("0123456789"), 10))
@@ -1225,7 +1214,7 @@ func TestCancelAbortsLocallyWithoutProviderCalls(t *testing.T) {
 		},
 	}
 	transport := &fakeMultipartTransport{}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{multipart: transport})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.Delete(uploadCancelPath)
@@ -1243,7 +1232,7 @@ func TestCancelRefusesWhileCompletionCanStillBeInFlight(t *testing.T) {
 		stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return reservation, nil },
 		abortFn: func(context.Context, uploads.AbortCommand) error { return uploads.ErrCompletionAttempted },
 	}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.Delete(uploadCancelPath)
@@ -1269,7 +1258,6 @@ func TestUploadFailuresAreStableAndSanitized(t *testing.T) {
 		{err: uploads.ErrFolderWorkPending, status: http.StatusConflict, code: "folder_work_pending"},
 		{err: uploads.ErrDestinationPending, status: http.StatusConflict, code: "destination_pending"},
 		{err: uploads.ErrIdempotencyConflict, status: http.StatusConflict, code: "idempotency_conflict"},
-		{err: uploads.ErrUploadTooLarge, status: http.StatusRequestEntityTooLarge, code: "too_large"},
 		{err: uploads.ErrReservationExpired, status: http.StatusGone, code: "expired"},
 		{err: uploads.ErrReservationCompleted, status: http.StatusConflict, code: "completed"},
 		{err: uploads.ErrReservationAborted, status: http.StatusConflict, code: "aborted"},
@@ -1334,7 +1322,7 @@ func TestSignPartRejectsCapabilityBeyondTheReservation(t *testing.T) {
 	transport := &fakeMultipartTransport{signFn: func(context.Context, uploads.Reservation, uploads.MultipartSession, int) (uploads.SignedPart, error) {
 		return uploads.SignedPart{Number: 1, URL: signURL, ExpiresAt: reservation.ExpiresAt.Add(time.Hour)}, nil
 	}}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{multipart: transport})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.PostJSON(uploadPartsPath, map[string]any{"part_number": 1})
@@ -1353,7 +1341,7 @@ func TestCancelIsIdempotentForAnAlreadyAbortedReservation(t *testing.T) {
 		stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return reservation, nil },
 		abortFn: func(context.Context, uploads.AbortCommand) error { return nil },
 	}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.Delete(uploadCancelPath)
@@ -1381,7 +1369,7 @@ func TestUploadEndpointsRejectForeignReservations(t *testing.T) {
 				},
 			}
 			transportRecorder := &uploadTransportRecorder{}
-			handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), transportRecorder)
+			handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), transportRecorder)
 			client := newUploadTestClient(t, handlers)
 			var response *webtest.Response
 			switch tt.name {
@@ -1424,7 +1412,7 @@ func TestFinalizeMultipartStillCompletesAnInFlightUploadAfterDirectWasDisabled(t
 			return multipartObject(), nil
 		},
 	}
-	reader := activeUploadReader("s3", false, 0)
+	reader := activeUploadReader("s3", false)
 	reader.item = uploadTestItem()
 	handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
@@ -1445,7 +1433,7 @@ func TestCancelCompletedReservationIsRejected(t *testing.T) {
 		stateFn: func(context.Context, int64, int64, int64) (uploads.Reservation, error) { return reservation, nil },
 		abortFn: func(context.Context, uploads.AbortCommand) error { return uploads.ErrReservationCompleted },
 	}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.Delete(uploadCancelPath)
@@ -1481,7 +1469,7 @@ func TestFinalizePreClaimListFailureCanRetry(t *testing.T) {
 			return uploads.FinalizeResult{Reservation: completedMultipartReservation(), ItemID: 77}, nil
 		},
 	}
-	reader := activeUploadReader("s3", true, 0)
+	reader := activeUploadReader("s3", true)
 	reader.item = uploadTestItem()
 	handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
@@ -1531,7 +1519,7 @@ func TestFinalizePreClaimPartMismatchCanRetry(t *testing.T) {
 			return uploads.FinalizeResult{Reservation: completedMultipartReservation(), ItemID: 77}, nil
 		},
 	}
-	reader := activeUploadReader("s3", true, 0)
+	reader := activeUploadReader("s3", true)
 	reader.item = uploadTestItem()
 	handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{multipart: transport})
 	client := newUploadTestClient(t, handlers)
@@ -1588,7 +1576,7 @@ func TestFinalizeCompetingClaimReconcilesWithoutCompleting(t *testing.T) {
 					return uploads.FinalizeResult{Reservation: completedMultipartReservation(), ItemID: 77}, nil
 				},
 			}
-			reader := activeUploadReader("s3", true, 0)
+			reader := activeUploadReader("s3", true)
 			reader.item = uploadTestItem()
 			handlers := newUploadTestHandlers(service, reader, &uploadTransportRecorder{multipart: transport})
 			client := newUploadTestClient(t, handlers)
@@ -1638,7 +1626,7 @@ func TestFinalizePostClaimCompletionFailureIsNotTerminalized(t *testing.T) {
 					return claim, nil
 				},
 			}
-			handlers := newUploadTestHandlers(service, activeUploadReader("s3", true, 0), &uploadTransportRecorder{multipart: transport})
+			handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{multipart: transport})
 			client := newUploadTestClient(t, handlers)
 
 			response := client.PostJSON(uploadFinalizePath, uploadPlanPayload())
@@ -1664,7 +1652,7 @@ func TestFinalizeProxyClaimMissingObjectDoesNotDemote(t *testing.T) {
 	stream := &fakeStreamTransport{statFn: func(context.Context, uploads.Reservation) (uploads.ObjectMetadata, error) {
 		return uploads.ObjectMetadata{}, errors.Join(uploads.ErrProviderObjectNotFound, errors.New("provider 404"))
 	}}
-	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false, 0), &uploadTransportRecorder{stream: stream})
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false), &uploadTransportRecorder{stream: stream})
 	client := newUploadTestClient(t, handlers)
 
 	response := client.PostJSON(uploadFinalizePath, map[string]any{})
