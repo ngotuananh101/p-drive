@@ -59,7 +59,6 @@ func cloudRoutes(route *routing.Router) {
 	clouds.Get("/clouds/{connection}/items/{item}/download", cloudfiles.Download).Name("clouds.items.download")
 	clouds.Get("/clouds/{connection}/items/{item}/preview", cloudfiles.Preview).Name("clouds.items.preview")
 	clouds.Get("/clouds/{connection}/items/{item}/preview-content", cloudfiles.PreviewContent).Name("clouds.items.preview-content")
-	clouds.Post("/clouds/{connection}/items/upload", cloudfiles.Upload).Limits(web.Limits{Uploads: 16 << 20}).Name("clouds.items.upload")
 	clouds.Post("/clouds/{connection}/items/folders", cloudfiles.CreateFolder).Name("clouds.items.folders")
 	clouds.Patch("/clouds/{connection}/items/{item}/name", cloudfiles.Rename).Name("clouds.items.name")
 	clouds.Patch("/clouds/{connection}/items/{item}/parent", cloudfiles.Move).Name("clouds.items.parent")

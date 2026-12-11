@@ -362,7 +362,6 @@ func TestMutationFailurePreservesStatusesAndAddsUploadsPending(t *testing.T) {
 		{name: "pending reservation", err: uploads.ErrUploadPending, status: 409, body: `"code":"uploads_pending"`},
 		// web.Invalid responses render at send time, so only the status is
 		// observable here; the request-level shape is unchanged.
-		{name: "missing file", err: errMissingFile, status: 422},
 		{name: "invalid name", err: cloudstorage.ErrInvalidName, status: 422},
 		{name: "invalid target", err: cloudstorage.ErrInvalidTarget, status: 422},
 		{name: "inactive connection", err: errCloudInactive, status: 409},

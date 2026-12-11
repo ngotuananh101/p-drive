@@ -17,16 +17,14 @@ import (
 )
 
 type fileInput struct {
-	Name     string      `json:"name"`
-	ParentID *int64      `json:"parent_id"`
-	File     *web.Upload `json:"file"`
+	Name     string `json:"name"`
+	ParentID *int64 `json:"parent_id"`
 }
 
 type cloudMutation func(context.Context, *cloudstorage.Files, int64, fileInput) (int64, error)
 
-func Upload(r *web.Request) *web.Response { return mutate(r, http.StatusCreated, createItem(false)) }
 func CreateFolder(r *web.Request) *web.Response {
-	return mutate(r, http.StatusCreated, createItem(true))
+	return mutate(r, http.StatusCreated, createFolder())
 }
 func Rename(r *web.Request) *web.Response { return changeItem(r, false) }
 func Move(r *web.Request) *web.Response {
@@ -47,7 +45,6 @@ func Move(r *web.Request) *web.Response {
 
 var errCloudInactive = errors.New("cloud connection not active")
 var errProviderMutation = errors.New("provider mutation failed")
-var errMissingFile = errors.New("file is required")
 
 func mutate(r *web.Request, status int, apply cloudMutation) *web.Response {
 	connectionID, err := r.PathInt("connection")
@@ -97,8 +94,6 @@ func mutationFailure(err error) *web.Response {
 	switch {
 	case errors.Is(err, uploads.ErrUploadPending):
 		return pendingUploadFailure()
-	case errors.Is(err, errMissingFile):
-		return web.Invalid("file", "Choose a file to upload.")
 	case errors.Is(err, cloudstorage.ErrInvalidName):
 		return web.Invalid("name", "Enter a valid file name.")
 	case errors.Is(err, cloudstorage.ErrInvalidTarget):
@@ -121,41 +116,21 @@ func providerMutationError(err error) error {
 	return errProviderMutation
 }
 
-func createItem(folder bool) cloudMutation {
+// createFolder is the only generic mutation that creates an item. Files arrive
+// through a reservation (direct multipart or chunk intake), never as a whole
+// request body, so there is no proxy file-upload mutation.
+func createFolder() cloudMutation {
 	return func(ctx context.Context, files *cloudstorage.Files, connectionID int64, input fileInput) (int64, error) {
 		parent, err := targetFolder(ctx, connectionID, input.ParentID)
 		if err != nil {
 			return 0, err
 		}
-		kind := "folder"
-		var ref cloudstorage.Ref
-		var size *int64
-		var mimeType *string
-		if folder {
-			ref, err = files.CreateFolder(ctx, parent, input.Name)
-		} else {
-			if input.File == nil {
-				return 0, errMissingFile
-			}
-			kind = "file"
-			if input.Name == "" {
-				input.Name = input.File.Name
-			}
-			size = &input.File.Size
-			mime := input.File.ContentType()
-			mimeType = &mime
-			stream, openErr := input.File.Open()
-			if openErr != nil {
-				return 0, openErr
-			}
-			defer stream.Close()
-			ref, err = files.Upload(ctx, parent, input.Name, stream)
-		}
+		ref, err := files.CreateFolder(ctx, parent, input.Name)
 		if err != nil {
 			return 0, providerMutationError(err)
 		}
-		return db.SelectOne[int64](ctx, `insert into cloud_items (connection_id,parent_id,provider_ref,kind,name,size_bytes,mime_type)
-   values (?,?,?,?,?,?,?) returning id`, connectionID, input.ParentID, string(ref), kind, input.Name, size, mimeType)
+		return db.SelectOne[int64](ctx, `insert into cloud_items (connection_id,parent_id,provider_ref,kind,name)
+   values (?,?,?,'folder',?) returning id`, connectionID, input.ParentID, string(ref), input.Name)
 	}
 }
 
