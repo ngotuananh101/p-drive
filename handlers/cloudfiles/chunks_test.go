@@ -915,3 +915,47 @@ func TestChunkIngressFailsClosedWithoutAnIntakeStore(t *testing.T) {
 	}
 	assertChunkNotStaged(t, spool, reservation.Token, 0)
 }
+
+// TestChunkIngressCompletesAMultiChunkFile stages every chunk of a real
+// multi-chunk file and finishes it: the manifest accumulates the exact entries
+// and covers the pinned size, so the upload is no longer rejected as incomplete.
+func TestChunkIngressCompletesAMultiChunkFile(t *testing.T) {
+	const size = uploads.MaxChunkBytes + 5
+	reservation := newTestChunkReservation(t, size)
+	ingress, resolver, _ := newChunkTestIngress(t, reservation, nil)
+	useFakeChunkReadDeadline(ingress)
+	client := newChunkTestClient(t, ingress)
+
+	first := bytes.Repeat([]byte("a"), int(uploads.MaxChunkBytes))
+	second := []byte("tail!")
+	secondPath := "/clouds/42/items/uploads/7/chunks/1"
+
+	for _, chunk := range []struct {
+		path string
+		data []byte
+	}{
+		{path: chunkTestPath, data: first},
+		{path: secondPath, data: second},
+	} {
+		if response := client.Do(chunkBodyRequest(t, chunk.path, chunk.data)); response.Status != http.StatusCreated {
+			t.Fatalf("chunk %s status = %d body = %s", chunk.path, response.Status, response.Body)
+		}
+	}
+
+	store := chunkTestIntakeStore(ingress)
+	record := store.record(reservation.ID)
+	if len(record.Manifest) != 2 {
+		t.Fatalf("manifest = %+v, want both chunks committed", record.Manifest)
+	}
+	if err := uploads.VerifyChunkManifest(size, record.Manifest); err != nil {
+		t.Fatalf("committed manifest does not cover the pinned size: %v", err)
+	}
+
+	finished := newChunkFinishTestClient(t, store, resolver).PostJSON(chunkFinishPath, map[string]any{})
+	if finished.Status != http.StatusOK {
+		t.Fatalf("finish status = %d body = %s, want the multi-chunk file handed off", finished.Status, finished.Body)
+	}
+	if body := decodeUploadBody(t, finished); body["status"] != "queued" {
+		t.Fatalf("finish body = %s", finished.Body)
+	}
+}
