@@ -195,8 +195,8 @@ func (t *GoogleStreamTransport) validateReservation(reservation Reservation) err
 	if !cloudstorage.ValidGoogleNonce(reservation.Nonce) {
 		return invalid("proxy reservation nonce is invalid")
 	}
-	if reservation.SizeBytes < 0 || reservation.SizeBytes > cloudstorage.MaxUploadObjectBytes {
-		return invalid("proxy size is outside the provider object limit")
+	if reservation.SizeBytes < 0 {
+		return invalid("proxy size cannot be negative")
 	}
 	if reservation.DestinationRef != "" {
 		return invalid("proxy destination must be empty for an opaque provider reference")

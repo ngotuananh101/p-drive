@@ -300,6 +300,19 @@ func TestGoogleStreamTransportKind(t *testing.T) {
 	}
 }
 
+// A Google proxy reservation is bounded by the adapter's own resumable-request
+// limits, not by the S3-compatible shared object ceiling applied to S3 uploads.
+func TestGoogleStreamTransportAcceptsSizesAboveTheSharedObjectCeiling(t *testing.T) {
+	reservation := newGoogleStreamTestReservation(1)
+	reservation.SizeBytes = cloudstorage.MaxUploadObjectBytes + 1
+	fixture := newGoogleStreamFixture(t, reservation)
+
+	if err := fixture.transport.validateReservation(reservation); err != nil {
+		t.Fatalf("validateReservation() error = %v, want the shared object ceiling ignored", err)
+	}
+	fixture.assertNoCalls()
+}
+
 func TestGoogleStreamTransportWriteValidation(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -318,7 +331,6 @@ func TestGoogleStreamTransportWriteValidation(t *testing.T) {
 		{"empty nonce", func(r *Reservation) { r.Nonce = "" }, googleStreamPanicBody{t}, ErrInvalidReservation},
 		{"invalid nonce", func(r *Reservation) { r.Nonce = "bad'nonce" }, googleStreamPanicBody{t}, ErrInvalidReservation},
 		{"negative size", func(r *Reservation) { r.SizeBytes = -1 }, googleStreamPanicBody{t}, ErrInvalidReservation},
-		{"oversized", func(r *Reservation) { r.SizeBytes = cloudstorage.MaxUploadObjectBytes + 1 }, googleStreamPanicBody{t}, ErrInvalidReservation},
 		{"empty content type", func(r *Reservation) { r.ContentType = "" }, googleStreamPanicBody{t}, ErrInvalidReservation},
 		{"non-canonical content type", func(r *Reservation) { r.ContentType = "text/plain;charset=utf-8" }, googleStreamPanicBody{t}, ErrInvalidReservation},
 		{"invalid name", func(r *Reservation) { r.Name = "a/b" }, googleStreamPanicBody{t}, ErrInvalidReservation},

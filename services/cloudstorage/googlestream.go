@@ -183,8 +183,8 @@ func (c *GoogleStreamClient) BeginResumableUpload(ctx context.Context, parentID,
 	if sizeBytes == 0 {
 		return GoogleResumableSession{}, ErrGoogleZeroByteUnsupported
 	}
-	if sizeBytes < 0 || sizeBytes > MaxUploadObjectBytes {
-		return GoogleResumableSession{}, fmt.Errorf("%w: upload size is outside the provider limit", ErrGoogleStreamInvalid)
+	if sizeBytes < 0 {
+		return GoogleResumableSession{}, fmt.Errorf("%w: upload size cannot be negative", ErrGoogleStreamInvalid)
 	}
 	metadata, err := json.Marshal(googleStreamMetadata{
 		Name:     name,
@@ -442,7 +442,7 @@ func googleStreamValidateChunk(session GoogleResumableSession, start, total int6
 	if err := googleStreamValidateContentType(session.contentType); err != nil {
 		return err
 	}
-	if total != session.total || total <= 0 || total > MaxUploadObjectBytes {
+	if total != session.total || total <= 0 {
 		return fmt.Errorf("%w: chunk total does not match the session", ErrGoogleStreamInvalid)
 	}
 	length := int64(len(chunk))

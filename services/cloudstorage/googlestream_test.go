@@ -439,6 +439,39 @@ func TestGoogleStreamChunkValidatesInputBeforeRequest(t *testing.T) {
 	}
 }
 
+// The shared S3-compatible object ceiling is an S3 upload bound, not a Google
+// request limit: a Google resumable session must be able to declare its own
+// exact size above it.
+func TestGoogleStreamBeginAcceptsSizesAboveTheSharedObjectCeiling(t *testing.T) {
+	size := MaxUploadObjectBytes + 1
+	var declared string
+	client, _ := newGoogleStreamTestClient(t, func(exchange googleStreamTestExchange) (*http.Response, error) {
+		declared = exchange.Request.Header.Get("X-Upload-Content-Length")
+
+		return googleStreamTestLocationResponse(googleStreamTestSessionLocation()), nil
+	})
+
+	session, err := client.BeginResumableUpload(t.Context(), "parent-1", "file.bin", "application/octet-stream", size, googleStreamTestNonce)
+	if err != nil || session.total != size {
+		t.Fatalf("BeginResumableUpload() = total %d, %v; want %d", session.total, err, size)
+	}
+	if declared != strconv.FormatInt(size, 10) {
+		t.Fatalf("X-Upload-Content-Length = %q, want %d", declared, size)
+	}
+}
+
+func TestGoogleStreamChunkAcceptsTotalsAboveTheSharedObjectCeiling(t *testing.T) {
+	total := MaxUploadObjectBytes + 1
+	session := GoogleResumableSession{
+		endpoint: googleStreamTestSessionLocation(), uploadID: googleStreamTestUploadID,
+		total: total, contentType: "application/octet-stream",
+	}
+
+	if err := googleStreamValidateChunk(session, 0, total, googleStreamTestChunk()); err != nil {
+		t.Fatalf("googleStreamValidateChunk() error = %v, want the shared object ceiling ignored", err)
+	}
+}
+
 func TestGoogleStreamBeginRejectsInvalidArguments(t *testing.T) {
 	for _, test := range []struct {
 		name        string
@@ -461,7 +494,6 @@ func TestGoogleStreamBeginRejectsInvalidArguments(t *testing.T) {
 		{"quoted nonce", "parent-1", "file.bin", "application/octet-stream", 1, "bad'nonce", ErrGoogleStreamInvalid},
 		{"oversized nonce", "parent-1", "file.bin", "application/octet-stream", 1, strings.Repeat("a", 129), ErrGoogleStreamInvalid},
 		{"negative size", "parent-1", "file.bin", "application/octet-stream", -1, googleStreamTestNonce, ErrGoogleStreamInvalid},
-		{"oversized object", "parent-1", "file.bin", "application/octet-stream", MaxUploadObjectBytes + 1, googleStreamTestNonce, ErrGoogleStreamInvalid},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client, _ := newGoogleStreamTestClient(t)

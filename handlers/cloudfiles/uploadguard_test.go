@@ -295,6 +295,28 @@ func TestRawUploadGuardAcceptsZeroLengthFile(t *testing.T) {
 	}
 }
 
+func TestRawUploadGuardAcceptsZeroLengthFileForANonS3Provider(t *testing.T) {
+	probe := &rawUploadProbe{}
+	client := newRawUploadStack(t,
+		func() *models.User { return &models.User{ID: 7} },
+		rawUploadResolver(RawUploadDestination{Provider: "google"}, nil),
+		2,
+		probe.handler(nil),
+	)
+
+	response := client.Do(newRawUploadRequest("application/octet-stream", nil, 0))
+
+	if response.Status != http.StatusNoContent {
+		t.Fatalf("status = %d body = %s", response.Status, response.Body)
+	}
+	if got := probe.bytes.Load(); got != 0 {
+		t.Fatalf("handler read %d bytes, want 0", got)
+	}
+	if got := probe.bodyLimit.Load(); got != 0 {
+		t.Fatalf("effective Body limit = %d, want the declared zero length", got)
+	}
+}
+
 func TestRawUploadGuardValidatesAfterAuthentication(t *testing.T) {
 	user := &models.User{ID: 7}
 	acting := user
