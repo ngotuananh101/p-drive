@@ -64,6 +64,9 @@ type UploadHandlers struct {
 	transports UploadTransportProvider
 	now        func(context.Context) time.Time
 	index      uploads.IndexFunc
+	// intake is the durable chunk intake seam. It is nil on the legacy proxy
+	// path, where reserve only returns the reservation.
+	intake uploads.ChunkIntakeStore
 }
 
 var (
@@ -75,6 +78,13 @@ var (
 
 func NewUploadHandlers(service UploadService, reader UploadReader, transports UploadTransportProvider) *UploadHandlers {
 	return &UploadHandlers{service: service, reader: reader, transports: transports, now: date.Now, index: indexUploadedItem}
+}
+
+// UseChunkIntake enables the durable chunk intake for proxy reservations. It
+// must be called before the routes are registered; a nil store leaves reserve
+// reservation-only, which is the legacy proxy behavior.
+func (h *UploadHandlers) UseChunkIntake(store uploads.ChunkIntakeStore) {
+	h.intake = store
 }
 
 type uploadReserveInput struct {
@@ -159,6 +169,13 @@ func (h *UploadHandlers) Reserve(r *web.Request) *web.Response {
 	if policy.Provider == "s3" && policy.DirectUpload && sizeBytes > 0 {
 		transport = uploads.TransportMultipart
 	}
+	// Chunk mode registers reserve without provider transports: a proxy
+	// reservation never needs one because the worker transfers the staged
+	// chunks later, but a direct reservation would have nowhere to go. Refuse it
+	// here instead of creating a reservation whose parts route cannot exist.
+	if transport == uploads.TransportMultipart && h.transports == nil {
+		return uploadFailure(errUploadTransportUnavailable)
+	}
 	reservation, err := h.service.Reserve(r, uploads.ReserveCommand{
 		UserID: userID, ConnectionID: connectionID, Transport: transport,
 		ParentID: input.ParentID, Name: input.Name, SizeBytes: sizeBytes,
@@ -167,7 +184,51 @@ func (h *UploadHandlers) Reserve(r *web.Request) *web.Response {
 	if err != nil {
 		return uploadFailure(err)
 	}
+	// The intake row is what makes the chunk flow startable: without it the
+	// ingress and finish routes report the reservation as not found. Start it
+	// before answering so a 201 always means every chunk route can find it.
+	if _, err := h.startChunkIntake(r, reservation); err != nil {
+		return uploadFailure(err)
+	}
 	return uploadResponse(map[string]any{"upload": uploadReservationViewOf(reservation)}).WithStatus(http.StatusCreated)
+}
+
+// startChunkIntake creates or replays the durable chunk intake for one proxy
+// reservation. A replay returns the existing record, so a repeated reserve never
+// creates a second intake. The store's unique reservation key makes a concurrent
+// create lose its compare-and-set; that loser reloads the winner's record.
+func (h *UploadHandlers) startChunkIntake(ctx context.Context, reservation uploads.Reservation) (uploads.ChunkIntakeRecord, error) {
+	if h.intake == nil || reservation.Transport != uploads.TransportProxy {
+		return uploads.ChunkIntakeRecord{}, nil
+	}
+	for range 2 {
+		existing, found, err := h.intake.Load(ctx, reservation.UserID, reservation.ConnectionID, reservation.ID)
+		if err != nil {
+			return uploads.ChunkIntakeRecord{}, err
+		}
+		if found {
+			return existing, nil
+		}
+		token, err := uploads.NewUploadID()
+		if err != nil {
+			return uploads.ChunkIntakeRecord{}, err
+		}
+		snapshot, err := uploads.NewChunkIntakeSnapshot(reservation, token, reservation.CreatedAt)
+		if err != nil {
+			return uploads.ChunkIntakeRecord{}, err
+		}
+		stored, err := h.intake.Save(ctx, uploads.NewChunkIntakeRecord(snapshot))
+		if errors.Is(err, uploads.ErrChunkIntakeRevision) {
+			continue
+		}
+		if err != nil {
+			return uploads.ChunkIntakeRecord{}, err
+		}
+
+		return stored, nil
+	}
+
+	return uploads.ChunkIntakeRecord{}, uploads.ErrChunkIntakeRevision
 }
 
 func (h *UploadHandlers) SignPart(r *web.Request) *web.Response {
@@ -686,13 +747,15 @@ func uploadFailureCode(err error) (string, int) {
 		return "metadata_mismatch", http.StatusConflict
 	case errors.Is(err, uploads.ErrParentStale):
 		return "parent_stale", http.StatusConflict
-	case errors.Is(err, uploads.ErrUniqueConflict):
+	case errors.Is(err, uploads.ErrUniqueConflict), errors.Is(err, uploads.ErrChunkIntakeRevision):
 		return "conflict", http.StatusConflict
 	case errors.Is(err, uploads.ErrDestinationConflict):
 		return "destination_exists", http.StatusConflict
 	case errors.Is(err, uploads.ErrUnsupportedTransport):
 		return "unsupported_transport", http.StatusUnprocessableEntity
 	case errors.Is(err, uploads.ErrInvalidReservation):
+		return "invalid", http.StatusUnprocessableEntity
+	case errors.Is(err, uploads.ErrInvalidChunkIntake):
 		return "invalid", http.StatusUnprocessableEntity
 	case errors.Is(err, uploads.ErrAmbiguousOutcome):
 		return "ambiguous", http.StatusBadGateway

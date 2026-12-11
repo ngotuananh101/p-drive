@@ -544,6 +544,184 @@ func TestReserveMapsMalformedInput(t *testing.T) {
 	}
 }
 
+func TestReserveStartsOneChunkIntakeForProxyReservation(t *testing.T) {
+	reservation := proxyReservation()
+	reservation.CreatedAt = uploadTestNow
+	service := &fakeUploadService{reserveFn: func(context.Context, uploads.ReserveCommand) (uploads.Reservation, error) {
+		return reservation, nil
+	}}
+	store := newFakeChunkFinishStore()
+	handlers := newUploadTestHandlers(service, activeUploadReader("google", false), nil)
+	handlers.UseChunkIntake(store)
+	client := newUploadTestClient(t, handlers)
+
+	response := client.PostJSON(uploadReservePath, map[string]any{
+		"name": "zero.txt", "parent_id": 9, "size_bytes": 10,
+		"content_type": "text/plain", "idempotency_key": "idem-proxy",
+	})
+	if response.Status != http.StatusCreated {
+		t.Fatalf("status = %d body = %s", response.Status, response.Body)
+	}
+	if view := uploadViewBody(t, response); view["id"] != float64(7) {
+		t.Fatalf("reservation id = %v, want 7", view["id"])
+	}
+	record := store.record(7)
+	if record.Version != 1 {
+		t.Fatalf("stored revision = %d, want 1", record.Version)
+	}
+	if record.Status != uploads.ChunkIntakeReceiving {
+		t.Fatalf("intake status = %q, want receiving", record.Status)
+	}
+	if store.saves != 1 {
+		t.Fatalf("save calls = %d, want exactly one insert", store.saves)
+	}
+	if !uploads.ValidUploadID(record.Snapshot.SpoolToken) {
+		t.Fatalf("spool token = %q, want a valid upload id", record.Snapshot.SpoolToken)
+	}
+	if record.Snapshot.ReservationID != 7 || record.Snapshot.UserID != 5 || record.Snapshot.ConnectionID != 42 {
+		t.Fatalf("snapshot identity = %#v", record.Snapshot)
+	}
+	if record.Snapshot.Provider != "s3" || record.Snapshot.Name != "zero.txt" {
+		t.Fatalf("snapshot provider/name = %q/%q", record.Snapshot.Provider, record.Snapshot.Name)
+	}
+	if record.Snapshot.ParentID == nil || *record.Snapshot.ParentID != 9 {
+		t.Fatalf("snapshot parent = %v, want 9", record.Snapshot.ParentID)
+	}
+	if record.Snapshot.DestinationRef != "docs/zero.txt" || record.Snapshot.SizeBytes != 10 {
+		t.Fatalf("snapshot destination/size = %q/%d", record.Snapshot.DestinationRef, record.Snapshot.SizeBytes)
+	}
+	if !record.Snapshot.StartedAt.Equal(uploadTestNow) {
+		t.Fatalf("snapshot start = %v, want the reservation start %v", record.Snapshot.StartedAt, uploadTestNow)
+	}
+	if want := uploadTestNow.Add(uploads.ChunkIntakeTTL); !record.Snapshot.ExpiresAt.Equal(want) {
+		t.Fatalf("snapshot expiry = %v, want %v", record.Snapshot.ExpiresAt, want)
+	}
+	if strings.Contains(response.Body, record.Snapshot.SpoolToken) {
+		t.Fatalf("reservation response exposed the spool token: %s", response.Body)
+	}
+}
+
+func TestRepeatedReserveDoesNotCreateSecondChunkIntake(t *testing.T) {
+	reservation := proxyReservation()
+	reservation.CreatedAt = uploadTestNow
+	service := &fakeUploadService{reserveFn: func(context.Context, uploads.ReserveCommand) (uploads.Reservation, error) {
+		return reservation, nil
+	}}
+	store := newFakeChunkFinishStore()
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", false), nil)
+	handlers.UseChunkIntake(store)
+	client := newUploadTestClient(t, handlers)
+	payload := map[string]any{
+		"name": "zero.txt", "parent_id": 9, "size_bytes": 10,
+		"content_type": "text/plain", "idempotency_key": "idem-proxy",
+	}
+
+	first := client.PostJSON(uploadReservePath, payload)
+	if first.Status != http.StatusCreated {
+		t.Fatalf("first status = %d body = %s", first.Status, first.Body)
+	}
+	created := store.record(7)
+	second := client.PostJSON(uploadReservePath, payload)
+	if second.Status != http.StatusCreated {
+		t.Fatalf("second status = %d body = %s", second.Status, second.Body)
+	}
+	if got := uploadViewBody(t, second); got["id"] != float64(7) {
+		t.Fatalf("second reservation id = %v, want 7", got["id"])
+	}
+	if store.saves != 1 {
+		t.Fatalf("save calls = %d, want the replay to reuse the stored intake", store.saves)
+	}
+	if replay := store.record(7); replay.Snapshot.SpoolToken != created.Snapshot.SpoolToken ||
+		!replay.Snapshot.ExpiresAt.Equal(created.Snapshot.ExpiresAt) {
+		t.Fatalf("a repeated reserve rewrote the intake: %#v", replay.Snapshot)
+	}
+}
+
+func TestReserveWithoutTransportStartsProxyIntake(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		direct bool
+		size   int64
+	}{
+		{name: "proxy connection", direct: false, size: 10},
+		{name: "zero byte direct connection stays proxy", direct: true, size: 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reservation := proxyReservation()
+			reservation.CreatedAt = uploadTestNow
+			reservation.SizeBytes = tt.size
+			service := &fakeUploadService{reserveFn: func(context.Context, uploads.ReserveCommand) (uploads.Reservation, error) {
+				return reservation, nil
+			}}
+			store := newFakeChunkFinishStore()
+			handlers := newUploadTestHandlers(service, activeUploadReader("s3", tt.direct), nil)
+			handlers.UseChunkIntake(store)
+			client := newUploadTestClient(t, handlers)
+
+			response := client.PostJSON(uploadReservePath, map[string]any{
+				"name": "zero.txt", "parent_id": 9, "size_bytes": tt.size,
+				"content_type": "text/plain", "idempotency_key": "idem-proxy",
+			})
+			if response.Status != http.StatusCreated {
+				t.Fatalf("status = %d body = %s", response.Status, response.Body)
+			}
+			if view := uploadViewBody(t, response); view["transport"] != string(uploads.TransportProxy) {
+				t.Fatalf("transport = %v, want proxy", view["transport"])
+			}
+			if record := store.record(7); record.Version != 1 || !uploads.ValidUploadID(record.Snapshot.SpoolToken) {
+				t.Fatalf("intake was not started without a transport: %#v", record)
+			}
+		})
+	}
+}
+
+func TestReserveRefusesDirectWithoutTransport(t *testing.T) {
+	service := &fakeUploadService{}
+	store := newFakeChunkFinishStore()
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), nil)
+	handlers.UseChunkIntake(store)
+	client := newUploadTestClient(t, handlers)
+
+	response := client.PostJSON(uploadReservePath, map[string]any{
+		"name": "report.pdf", "size_bytes": 12 << 20,
+		"content_type": "application/pdf", "idempotency_key": "idem-1",
+	})
+
+	if response.Status != http.StatusServiceUnavailable || !strings.Contains(response.Body, `"code":"unavailable"`) {
+		t.Fatalf("status = %d body = %s, want a definitive 503 unavailable", response.Status, response.Body)
+	}
+	if atomic.LoadInt32(&service.reserveCalls) != 0 {
+		t.Fatal("a direct reservation with no transport reached the state service")
+	}
+	if store.saves != 0 {
+		t.Fatal("a refused direct reservation started a chunk intake")
+	}
+}
+
+func TestReserveDirectWithTransportStartsNoChunkIntake(t *testing.T) {
+	service := &fakeUploadService{reserveFn: func(context.Context, uploads.ReserveCommand) (uploads.Reservation, error) {
+		return multipartReservation(), nil
+	}}
+	store := newFakeChunkFinishStore()
+	handlers := newUploadTestHandlers(service, activeUploadReader("s3", true), &uploadTransportRecorder{})
+	handlers.UseChunkIntake(store)
+	client := newUploadTestClient(t, handlers)
+
+	response := client.PostJSON(uploadReservePath, map[string]any{
+		"name": "report.pdf", "parent_id": 9, "size_bytes": 12 << 20,
+		"content_type": "application/pdf", "idempotency_key": "idem-1",
+	})
+	if response.Status != http.StatusCreated {
+		t.Fatalf("status = %d body = %s", response.Status, response.Body)
+	}
+	if view := uploadViewBody(t, response); view["transport"] != string(uploads.TransportMultipart) {
+		t.Fatalf("transport = %v, want multipart", view["transport"])
+	}
+	if store.saves != 0 {
+		t.Fatal("a multipart reservation started a chunk intake")
+	}
+}
+
 func TestSignPartClaimsOneSessionAttachesThenSigns(t *testing.T) {
 	reservation := multipartReservation()
 	attached := reservation
