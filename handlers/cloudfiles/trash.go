@@ -54,6 +54,17 @@ func s3MutationFailure(err error) *web.Response {
 	return web.JSON(map[string]string{"code": code}).WithStatus(status)
 }
 
+// trashCheckpointFailure keeps a reservation that appeared between TrashFile's
+// checkpoints retryable while reporting a failed lookup through the handler's
+// existing mutation failure mapping. The caller has already undone its own
+// moving checkpoint either way.
+func trashCheckpointFailure(err error) *web.Response {
+	if errors.Is(err, uploads.ErrUploadPending) {
+		return pendingUploadFailure()
+	}
+	return s3MutationFailure(err)
+}
+
 func lockS3(r *web.Request, ctx context.Context, id int64) (*cloudstorage.S3Client, error) {
 	account, err := db.SelectOne[contentItem](ctx, `select c.status,c.settings::text as settings,coalesce(k.encrypted_payload,''::bytea) as encrypted_payload,k.expires_at
  from cloud_connections c left join cloud_credentials k on k.connection_id=c.id where c.id=? and c.user_id=? and c.provider='s3' for update of c`, id, models.CurrentUser(r).ID)
@@ -168,7 +179,7 @@ func TrashFile(r *web.Request) *web.Response {
 	if err != nil {
 		return s3MutationFailure(err)
 	}
-	type outcome struct{ providerErr, uploadPending error }
+	type outcome struct{ providerErr, checkpointErr error }
 	latest, err := db.TransactionValue(ctx, func(ctx context.Context) (outcome, error) {
 		client, err := lockS3(r, ctx, id)
 		if err != nil {
@@ -181,7 +192,7 @@ func TrashFile(r *web.Request) *web.Response {
 			if _, cleanupErr := db.Exec(ctx, "delete from cloud_trash_entries where connection_id=? and id=? and state='moving'", id, cp.ID); cleanupErr != nil {
 				return outcome{}, errors.Join(guardErr, cleanupErr)
 			}
-			return outcome{uploadPending: guardErr}, nil
+			return outcome{checkpointErr: guardErr}, nil
 		}
 		source, err := db.SelectOne[string](ctx, "select provider_ref from cloud_items where connection_id=? and id=? and kind='file'", id, item)
 		if err != nil || source != cp.Source {
@@ -205,8 +216,8 @@ func TrashFile(r *web.Request) *web.Response {
 	if err != nil {
 		return s3MutationFailure(errors.Join(cloudstorage.ErrS3Partial, err))
 	}
-	if latest.uploadPending != nil {
-		return pendingUploadFailure()
+	if latest.checkpointErr != nil {
+		return trashCheckpointFailure(latest.checkpointErr)
 	}
 	if latest.providerErr != nil {
 		return s3MutationFailure(latest.providerErr)

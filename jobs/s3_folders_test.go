@@ -11,16 +11,20 @@ import (
 	"app/services/uploads"
 )
 
-// Legacy connections predate the transfer preferences, so a queued snapshot may
-// omit direct_download or max_upload_bytes while the locked current row has them.
+// Legacy connections predate the transfer preferences and direct upload, so a
+// queued snapshot may omit direct_download, max_upload_bytes, or direct_upload
+// while the locked current row has them.
 const folderOperationLegacySettings = `{"bucket":"files-bucket","region":"us-east-1","endpoint":"https://s3.us-east-1.amazonaws.com","addressing_style":"virtual","skip_tls_verify":false}`
 
-func TestFolderOperationAccountQueryOnlyExcludesTransferSettings(t *testing.T) {
-	const guard = `c.settings - 'direct_download'::text - 'max_upload_bytes'::text = ?::jsonb - 'direct_download'::text - 'max_upload_bytes'::text`
+func TestFolderOperationAccountQueryOnlyExcludesNonDestinationSettings(t *testing.T) {
+	const guard = `c.settings - 'direct_download'::text - 'max_upload_bytes'::text - 'direct_upload'::text = ?::jsonb - 'direct_download'::text - 'max_upload_bytes'::text - 'direct_upload'::text`
 	if !strings.Contains(folderOperationAccountQuery, guard) {
-		t.Fatalf("destination guard must compare snapshots without the transfer settings on both sides:\n%s", folderOperationAccountQuery)
+		t.Fatalf("destination guard must compare snapshots without the non-destination settings on both sides:\n%s", folderOperationAccountQuery)
 	}
-	for _, key := range []string{"'direct_download'", "'max_upload_bytes'"} {
+	// direct_upload only gates future transports; it cannot redirect work that
+	// was already queued, so a queued legacy snapshot and a row that has since
+	// gained the key must still compare equal.
+	for _, key := range []string{"'direct_download'", "'max_upload_bytes'", "'direct_upload'"} {
 		if got := strings.Count(folderOperationAccountQuery, key); got != 2 {
 			t.Fatalf("guard must exclude %s exactly once per side, found %d references", key, got)
 		}
@@ -42,12 +46,12 @@ func TestFolderOperationAccountQueryOnlyExcludesTransferSettings(t *testing.T) {
 	if strings.Contains(folderOperationAccountQuery, "connection_settings") {
 		t.Fatal("the queued snapshot must only feed the guard, never credential resolution")
 	}
-	// Excluding only the transfer settings keeps every other key — including
-	// destination keys and ones added later — inside the exact JSONB guard.
-	// Do not replace it with an allowlist.
+	// Excluding only the non-destination settings keeps every other key —
+	// including destination keys and ones added later — inside the exact JSONB
+	// guard. Do not replace it with an allowlist.
 	for _, key := range []string{"bucket", "region", "endpoint", "addressing_style", "skip_tls_verify", "jsonb_build_object", "jsonb_object_agg"} {
 		if strings.Contains(folderOperationAccountQuery, key) {
-			t.Fatalf("guard must compare the full snapshot minus the transfer settings, found %q", key)
+			t.Fatalf("guard must compare the full snapshot minus the non-destination settings, found %q", key)
 		}
 	}
 }

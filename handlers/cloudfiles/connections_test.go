@@ -885,6 +885,28 @@ func testS3ConnectionRecordWithSettings(t *testing.T, cipher *cloudstorage.Crede
 	}
 }
 
+func testS3ConnectionRecordWithRawSettings(t *testing.T, cipher *cloudstorage.CredentialCipher, id, owner int64, settingsJSON string, credentials cloudstorage.S3Credentials) connectionRecord {
+	t.Helper()
+	var settings cloudstorage.S3Settings
+	if err := json.Unmarshal([]byte(settingsJSON), &settings); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(cloudstorage.S3CredentialPayload{Settings: settings, Credentials: credentials})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := cipher.Seal(id, "s3", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedAt := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
+	return connectionRecord{
+		ID: id, UserID: owner, Provider: "s3", IdentityKey: "s3:" + settings.Endpoint + "/" + settings.Bucket,
+		DisplayName: "Files", Status: "active", Settings: settingsJSON, EncryptedPayload: sealed,
+		UpdatedAt: updatedAt, CredentialUpdatedAt: &updatedAt,
+	}
+}
+
 func updateInput(record connectionRecord, input connectionUpdateRequest) connectionUpdateRequest {
 	input.Revision = record.revision()
 	return input

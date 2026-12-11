@@ -16,15 +16,16 @@ import (
 var errOperationChanged = errors.New("folder operation changed")
 
 // A queued operation pins the destination it was planned against. The transfer
-// preferences (direct_download and max_upload_bytes) are not part of the
-// destination, so they are the only settings excluded from the snapshot
-// comparison; every other setting, including ones added later, must still match.
-// The row is locked before the destination, reservation, and credential checks,
-// and credentials are resolved from the current row rather than the snapshot.
+// preferences (direct_download and max_upload_bytes) and direct_upload gate
+// future transports but cannot redirect work that is already queued, so they are
+// the only settings excluded from the snapshot comparison; every other setting,
+// including ones added later, must still match. The row is locked before the
+// destination, reservation, and credential checks, and credentials are resolved
+// from the current row rather than the snapshot.
 const folderOperationAccountQuery = `select c.settings::text as settings,k.encrypted_payload,k.expires_at
    from cloud_connections c join cloud_credentials k on c.id=k.connection_id
    where c.id=? and c.provider='s3' and c.status='active'
-     and c.settings - 'direct_download'::text - 'max_upload_bytes'::text = ?::jsonb - 'direct_download'::text - 'max_upload_bytes'::text
+     and c.settings - 'direct_download'::text - 'max_upload_bytes'::text - 'direct_upload'::text = ?::jsonb - 'direct_download'::text - 'max_upload_bytes'::text - 'direct_upload'::text
    for update of c`
 
 func folderOperationAccountArgs(connectionID int64, queuedSettings string) []any {

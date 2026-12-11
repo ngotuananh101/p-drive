@@ -3,7 +3,10 @@ package cloudfiles
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -97,6 +100,25 @@ func TestS3MutationFailureKeepsPartialHonestWhenCleanupAlsoFailed(t *testing.T) 
 	}
 }
 
+func TestTrashCheckpointFailureClassifiesOnlyPendingReservations(t *testing.T) {
+	pending := trashCheckpointFailure(uploads.ErrUploadPending)
+	if pending.Status != http.StatusConflict || !bytes.Contains(pending.Body, []byte(`"code":"uploads_pending"`)) {
+		t.Fatalf("pending reservation = %d %s, want the stable uploads_pending conflict", pending.Status, pending.Body)
+	}
+
+	storeErr := errors.New("reservation store unavailable")
+	failed := trashCheckpointFailure(fmt.Errorf("check pending upload reservation: %w", storeErr))
+	if failed.Status == http.StatusConflict || bytes.Contains(failed.Body, []byte("uploads_pending")) {
+		t.Fatalf("lookup failure = %d %s, want TrashFile's existing failure mapping, not a retryable pending conflict", failed.Status, failed.Body)
+	}
+	if failed.Status != http.StatusBadGateway || !bytes.Contains(failed.Body, []byte(`"code":"provider_failure"`)) {
+		t.Fatalf("lookup failure = %d %s, want the existing S3 mutation failure", failed.Status, failed.Body)
+	}
+	if bytes.Contains(failed.Body, []byte("reservation store unavailable")) {
+		t.Fatalf("lookup failure leaked the store error: %s", failed.Body)
+	}
+}
+
 func TestConnectionHandlersMapPendingReservationsToUploadsPending(t *testing.T) {
 	response := deleteFailure(uploads.ErrUploadPending)
 	assertUploadsPending(t, "delete", response)
@@ -136,6 +158,9 @@ func TestSettingsWithoutTransferPreferencesKeepsEveryOtherKey(t *testing.T) {
 		{name: "transfer preferences only", settings: `{"direct_download":true,"max_upload_bytes":1024}`, want: "{}"},
 		{name: "keeps destination", settings: `{"bucket":"b","direct_download":false,"max_upload_bytes":5,"region":"x"}`, want: `{"bucket":"b","region":"x"}`},
 		{name: "keeps unknown keys", settings: `{"future_setting":"keep","max_upload_bytes":0}`, want: `{"future_setting":"keep"}`},
+		{name: "drops an explicit disabled direct upload", settings: `{"bucket":"b","direct_upload":false}`, want: `{"bucket":"b"}`},
+		{name: "treats a null direct upload as disabled", settings: `{"bucket":"b","direct_upload":null}`, want: `{"bucket":"b"}`},
+		{name: "keeps an enabled direct upload", settings: `{"bucket":"b","direct_upload":true}`, want: `{"bucket":"b","direct_upload":true}`},
 		{name: "canonicalizes key order", settings: `{"max_upload_bytes":1,"region":"x","bucket":"b","direct_download":false}`, want: `{"bucket":"b","region":"x"}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -151,7 +176,7 @@ func TestSettingsWithoutTransferPreferencesKeepsEveryOtherKey(t *testing.T) {
 }
 
 func TestSettingsWithoutTransferPreferencesRejectsMalformedInput(t *testing.T) {
-	for _, settings := range []string{`not json`, `[]`, `{"bucket":`} {
+	for _, settings := range []string{`not json`, `[]`, `{"bucket":`, `{"bucket":"b","direct_upload":"yes"}`, `{"bucket":"b","direct_upload":1}`} {
 		if _, err := settingsWithoutTransferPreferences(settings); err == nil {
 			t.Fatalf("settings %q accepted", settings)
 		}
@@ -168,6 +193,9 @@ func TestOnlyTransferPreferencesChangedComparesExactSemanticSettings(t *testing.
 		{name: "direct download", stored: `{"bucket":"b"}`, next: `{"bucket":"b","direct_download":true}`, onlyTransfer: true},
 		{name: "upload limit", stored: `{"bucket":"b","direct_download":true}`, next: `{"bucket":"b","direct_download":true,"max_upload_bytes":10}`, onlyTransfer: true},
 		{name: "legacy settings gain both", stored: `{"bucket":"b"}`, next: `{"bucket":"b","direct_download":false,"max_upload_bytes":0}`, onlyTransfer: true},
+		{name: "legacy settings gain an explicit disabled direct upload", stored: `{"bucket":"b"}`, next: `{"bucket":"b","direct_upload":false}`, onlyTransfer: true},
+		{name: "enabling direct upload", stored: `{"bucket":"b"}`, next: `{"bucket":"b","direct_upload":true}`, onlyTransfer: false},
+		{name: "disabling direct upload", stored: `{"bucket":"b","direct_upload":true}`, next: `{"bucket":"b","direct_upload":false}`, onlyTransfer: false},
 		{name: "destination bucket", stored: `{"bucket":"b"}`, next: `{"bucket":"c"}`, onlyTransfer: false},
 		{name: "unknown destination key", stored: `{"bucket":"b","future":"one"}`, next: `{"bucket":"b","future":"two"}`, onlyTransfer: false},
 		{name: "new destination key", stored: `{"bucket":"b"}`, next: `{"bucket":"b","region":"x"}`, onlyTransfer: false},
@@ -195,6 +223,9 @@ func TestConnectionWriteRequiresIdleForPinnedTransportChanges(t *testing.T) {
 	}{
 		{name: "display name only", stored: `{"bucket":"b"}`, update: connectionUpdate{Name: "Renamed"}, requires: false},
 		{name: "transfer preferences", stored: `{"bucket":"b"}`, update: connectionUpdate{Name: "Files", Settings: &next}, requires: false},
+		{name: "legacy settings gain a disabled direct upload", stored: `{"bucket":"b"}`, update: connectionUpdate{Name: "Files", Settings: stringPointer(`{"bucket":"b","direct_download":false,"direct_upload":false}`)}, requires: false},
+		{name: "direct upload toggle", stored: `{"bucket":"b","direct_upload":true}`, update: connectionUpdate{Name: "Files", Settings: stringPointer(`{"bucket":"b","direct_upload":false}`)}, requires: true},
+		{name: "unreadable stored direct upload fails closed", stored: `{"bucket":"b","direct_upload":"yes"}`, update: connectionUpdate{Name: "Files", Settings: &next}, requires: true},
 		{name: "credential rotation", stored: `{"bucket":"b"}`, update: connectionUpdate{Name: "Files"}, rotate: true, requires: true},
 		{name: "destination settings", stored: `{"bucket":"b"}`, update: connectionUpdate{Name: "Files", Settings: stringPointer(`{"bucket":"moved"}`)}, requires: true},
 		{name: "unreadable stored settings fail closed", stored: `not json`, update: connectionUpdate{Name: "Files", Settings: &next}, requires: true},
@@ -257,6 +288,48 @@ func TestUpdateConnectionAllowsDisplayNameAndTransferPreferenceEditsDuringUpload
 				t.Fatal("transfer-preference edit required an idle connection")
 			}
 		})
+	}
+}
+
+func TestUpdateConnectionAllowsTransferEditOnLegacySettingsDuringUpload(t *testing.T) {
+	cipher := testConnectionCipher(t)
+	legacySettings := `{"bucket":"files-bucket","region":"us-east-1","endpoint":"https://s3.us-east-1.amazonaws.com","addressing_style":"virtual","skip_tls_verify":false}`
+	record := testS3ConnectionRecordWithRawSettings(t, cipher, 44, 5, legacySettings, cloudstorage.S3Credentials{AccessKeyID: "AKIAOLD", SecretAccessKey: "old-secret"})
+	store := &fakeConnectionStore{record: record, liveReservation: true}
+	directDownload := true
+
+	if _, err := updateConnection(t.Context(), store, unexpectedVerifier(t), cipher, 5, 44, updateInput(record, connectionUpdateRequest{
+		Name: "Files", DirectDownload: &directDownload,
+	})); err != nil {
+		t.Fatalf("legacy transfer edit during upload error = %v, want it allowed", err)
+	}
+	if len(store.writes) != 1 {
+		t.Fatalf("writes = %d, want 1", len(store.writes))
+	}
+	if store.writes[0].RequireIdle {
+		t.Fatal("a legacy row missing direct_upload must not require an idle connection to change a transfer preference")
+	}
+	if store.writes[0].Settings == nil || !strings.Contains(*store.writes[0].Settings, `"direct_upload":false`) {
+		t.Fatalf("settings = %v, want the upgraded explicit disabled direct upload", store.writes[0].Settings)
+	}
+	var plaintext cloudstorage.S3Settings
+	if err := json.Unmarshal([]byte(*store.writes[0].Settings), &plaintext); err != nil {
+		t.Fatal(err)
+	}
+	if !plaintext.DirectDownload || plaintext.Bucket != "files-bucket" {
+		t.Fatalf("settings = %#v, want only the download preference changed", plaintext)
+	}
+	sealed, err := cipher.Open(44, "s3", store.writes[0].SealedPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(sealed)
+	var payload cloudstorage.S3CredentialPayload
+	if err := json.Unmarshal(sealed, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Settings != plaintext || payload.Credentials.AccessKeyID != "AKIAOLD" {
+		t.Fatalf("sealed settings mirror diverged from the plaintext row: %#v", payload)
 	}
 }
 
@@ -379,13 +452,13 @@ func TestTrashFileGuardsBothCheckpointsBeforeTheProviderMove(t *testing.T) {
 			firstLock, firstGuard, checkpoint, secondLock, secondGuard, remoteMove)
 	}
 	guardBlock := body[secondGuard:remoteMove]
-	for _, want := range []string{"uploadPending", "delete from cloud_trash_entries"} {
+	for _, want := range []string{"checkpointErr: guardErr}, nil", "delete from cloud_trash_entries"} {
 		if !strings.Contains(guardBlock, want) {
-			t.Fatalf("second guard must undo the moving checkpoint before returning; missing %q in:\n%s", want, guardBlock)
+			t.Fatalf("second guard must undo the moving checkpoint and commit that cleanup; missing %q in:\n%s", want, guardBlock)
 		}
 	}
-	if !strings.Contains(body, "pendingUploadFailure()") {
-		t.Fatal("TrashFile must map a reservation that appeared between checkpoints to uploads_pending")
+	if !strings.Contains(body, "trashCheckpointFailure(latest.checkpointErr)") {
+		t.Fatal("TrashFile must classify the second checkpoint's guard failure instead of assuming a pending reservation")
 	}
 }
 

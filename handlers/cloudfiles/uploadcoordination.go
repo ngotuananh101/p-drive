@@ -50,8 +50,11 @@ func pendingUploadFailure() *web.Response {
 
 // settingsWithoutTransferPreferences canonicalizes connection settings after
 // removing the transfer preferences, so two settings objects that only differ
-// in download or upload-limit policy compare equal. Every other key, including
-// ones added later, stays in the comparison.
+// in download or upload-limit policy compare equal. A legacy row may omit
+// direct_upload while an edit serializes its disabled zero value, so the absent
+// and explicit-false forms are the same disabled setting; an enabled flag stays
+// in the comparison because toggling it can redirect a transport. Every other
+// key, including ones added later, stays in the comparison.
 func settingsWithoutTransferPreferences(settings string) (string, error) {
 	values := map[string]json.RawMessage{}
 	if strings.TrimSpace(settings) != "" {
@@ -61,6 +64,15 @@ func settingsWithoutTransferPreferences(settings string) (string, error) {
 	}
 	delete(values, "direct_download")
 	delete(values, "max_upload_bytes")
+	if raw, ok := values["direct_upload"]; ok {
+		var enabled bool
+		if err := json.Unmarshal(raw, &enabled); err != nil {
+			return "", err
+		}
+		if !enabled {
+			delete(values, "direct_upload")
+		}
+	}
 	neutral, err := json.Marshal(values)
 	if err != nil {
 		return "", err
