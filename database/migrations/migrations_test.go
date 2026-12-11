@@ -56,3 +56,66 @@ func TestCloudUploadReservationsDefensiveChecks(t *testing.T) {
 		t.Error("parent_ref still has the old 1024-only check; non-S3 provider refs index up to 2048")
 	}
 }
+
+func TestCloudChunkIntakesMigrationIsRegistered(t *testing.T) {
+	const name = "0001_01_01_000013_create_cloud_chunk_intakes"
+	seen := 0
+	names := make(map[string]bool, len(All))
+	for _, migration := range All {
+		if names[migration.Name] {
+			t.Errorf("migration %q is registered twice", migration.Name)
+		}
+		names[migration.Name] = true
+		if migration.Name == name {
+			seen++
+			if migration.Run == nil {
+				t.Errorf("migration %q has no run function", name)
+			}
+		}
+	}
+	if seen != 1 {
+		t.Errorf("migration %q registered %d times, want 1", name, seen)
+	}
+}
+
+func TestCloudChunkIntakesTableShape(t *testing.T) {
+	for _, fragment := range []string{
+		"reservation_id bigint not null references cloud_upload_reservations(id) on delete cascade",
+		"unique (reservation_id)",
+		"status text not null default 'receiving' check (status in ('receiving','queued','transferring','verified','cancelled','failed','unconfirmed'))",
+		"manifest jsonb not null default '[]' check (jsonb_typeof(manifest) = 'array')",
+		"lease_owner text not null default ''",
+		"lease_expires_at timestamptz",
+		"queued_at timestamptz",
+		"claimed_at timestamptz",
+		"version bigint not null default 1 check (version > 0)",
+		"check (size_bytes between 0 and 5497558138880)",
+		"check (status <> 'queued' or queued_at is not null)",
+		"check (status not in ('transferring','verified','unconfirmed') or claimed_at is not null)",
+		"check (status <> 'failed' or failure_code <> '')",
+		"check (lease_owner = '' or lease_expires_at is not null)",
+	} {
+		if !strings.Contains(cloudChunkIntakesTableSQL, fragment) {
+			t.Errorf("chunk intake table is missing %q", fragment)
+		}
+	}
+}
+
+func TestCloudChunkIntakesIndexesCoverClaimAndExpiry(t *testing.T) {
+	for _, fragment := range []string{
+		"on cloud_chunk_intakes(queued_at, id)",
+		"where status = 'queued'",
+	} {
+		if !strings.Contains(cloudChunkIntakesQueuedClaimIndexSQL, fragment) {
+			t.Errorf("queued claim index is missing %q", fragment)
+		}
+	}
+	for _, fragment := range []string{
+		"on cloud_chunk_intakes(expires_at)",
+		"where status = 'receiving'",
+	} {
+		if !strings.Contains(cloudChunkIntakesReceivingExpiryIndexSQL, fragment) {
+			t.Errorf("receiving expiry index is missing %q", fragment)
+		}
+	}
+}
