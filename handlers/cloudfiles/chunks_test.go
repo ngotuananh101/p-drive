@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -96,7 +97,8 @@ func newTestChunkReservation(t *testing.T, sizeBytes int64) ChunkReservation {
 
 	return ChunkReservation{
 		Reservation: uploads.Reservation{
-			ID: 7, UserID: 7, ConnectionID: 42, Transport: uploads.TransportProxy,
+			ID: 7, UserID: 7, ConnectionID: 42, Provider: "s3", Transport: uploads.TransportProxy,
+			Name: "file.bin", DestinationRef: "folder/file.bin",
 			Status: uploads.StatusPending, SizeBytes: sizeBytes, ExpiresAt: now.Add(time.Hour),
 		},
 		Token:           token,
@@ -105,6 +107,9 @@ func newTestChunkReservation(t *testing.T, sizeBytes int64) ChunkReservation {
 	}
 }
 
+// newChunkTestIngress builds an ingress over a temporary spool and in-memory
+// intake store. No test database: the transaction seam runs the same work
+// without a real transaction.
 func newChunkTestIngress(t *testing.T, reservation ChunkReservation, resolverErr error) (*ChunkIngress, *fakeChunkReservations, *uploads.ChunkSpool) {
 	t.Helper()
 
@@ -120,9 +125,51 @@ func newChunkTestIngress(t *testing.T, reservation ChunkReservation, resolverErr
 
 	resolver := &fakeChunkReservations{reservation: reservation, err: resolverErr}
 	ingress := NewChunkIngress(spool, resolver)
+	// Build the stored intake directly: several tests adjust the reservation
+	// into a state the pinning constructor refuses, and those requests are
+	// rejected before any manifest write.
+	startedAt := time.Now()
+	ingress.UseChunkIntake(newFakeChunkFinishStore(uploads.NewChunkIntakeRecord(uploads.ChunkIntakeSnapshot{
+		ReservationID:  reservation.ID,
+		UserID:         reservation.UserID,
+		ConnectionID:   reservation.ConnectionID,
+		Provider:       reservation.Provider,
+		Name:           reservation.Name,
+		ParentID:       reservation.ParentID,
+		ParentRef:      reservation.ParentRef,
+		DestinationRef: reservation.DestinationRef,
+		SizeBytes:      reservation.SizeBytes,
+		SpoolToken:     chunkTestSpoolToken(t, reservation.Token),
+		StartedAt:      startedAt,
+		ExpiresAt:      startedAt.Add(uploads.ChunkIntakeTTL),
+	})))
+	ingress.transactions = func(ctx context.Context, work func(context.Context) (*web.Response, error)) (*web.Response, error) {
+		return work(ctx)
+	}
 	ingress.now = func(context.Context) time.Time { return time.Now() }
 
 	return ingress, resolver, spool
+}
+
+// chunkTestSpoolToken falls back to a fresh token when a test deliberately
+// clears the reservation token; the record is never written for those cases.
+func chunkTestSpoolToken(t *testing.T, token string) string {
+	t.Helper()
+
+	if uploads.ValidUploadID(token) {
+		return token
+	}
+	fresh, err := uploads.NewUploadID()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return fresh
+}
+
+// chunkTestIntakeStore exposes the in-memory intake store an ingress test wired.
+func chunkTestIntakeStore(ingress *ChunkIngress) *fakeChunkFinishStore {
+	return ingress.intake.(*fakeChunkFinishStore)
 }
 
 func useFakeChunkReadDeadline(ingress *ChunkIngress) {
@@ -722,4 +769,149 @@ func assertChunkFailureCode(t *testing.T, response *webtest.Response, wantCode s
 	if body.Code != wantCode {
 		t.Fatalf("failure code = %q body = %s, want %q", body.Code, response.Body, wantCode)
 	}
+}
+
+// TestChunkIngressCommitsTheManifestAndFinishCompletesTheFile covers the whole
+// proxy path without a provider or a database: the chunk request records the
+// staged chunk in the intake manifest, and finishing the now-complete file
+// hands it off instead of rejecting it as incomplete.
+func TestChunkIngressCommitsTheManifestAndFinishCompletesTheFile(t *testing.T) {
+	data := []byte("hello chunk")
+	reservation := newTestChunkReservation(t, int64(len(data)))
+	ingress, resolver, _ := newChunkTestIngress(t, reservation, nil)
+	useFakeChunkReadDeadline(ingress)
+	client := newChunkTestClient(t, ingress)
+
+	response := client.Do(chunkBodyRequest(t, chunkTestPath, data))
+	if response.Status != http.StatusCreated {
+		t.Fatalf("chunk status = %d body = %s", response.Status, response.Body)
+	}
+
+	store := chunkTestIntakeStore(ingress)
+	record := store.record(reservation.ID)
+	if record.Status != uploads.ChunkIntakeReceiving || len(record.Manifest) != 1 {
+		t.Fatalf("intake record after the chunk = %+v, want one committed chunk", record)
+	}
+	if record.Manifest[0] != (uploads.ChunkManifestEntry{Index: 0, Length: int64(len(data))}) {
+		t.Fatalf("manifest = %+v, want chunk 0 with %d bytes", record.Manifest, len(data))
+	}
+	if record.StagingLease == nil || record.StagingLease.OwnerToken != reservation.Token {
+		t.Fatalf("staging lease = %+v, want the intake's own spool token", record.StagingLease)
+	}
+
+	// Finish reads the same store, so the committed manifest is what hands off.
+	finishClient := newChunkFinishTestClient(t, store, resolver)
+	finished := finishClient.PostJSON(chunkFinishPath, map[string]any{})
+	if finished.Status != http.StatusOK {
+		t.Fatalf("finish status = %d body = %s, want the complete file handed off", finished.Status, finished.Body)
+	}
+	if body := decodeUploadBody(t, finished); body["status"] != "queued" {
+		t.Fatalf("finish body = %s", finished.Body)
+	}
+	if stored := store.record(reservation.ID); stored.Status != uploads.ChunkIntakeQueued || stored.StagingLease != nil {
+		t.Fatalf("stored record after finish = %+v", stored)
+	}
+}
+
+// TestChunkIngressRetriesCommitIdempotently checks that a retried chunk is a
+// success that does not duplicate its manifest entry.
+func TestChunkIngressRetriesCommitIdempotently(t *testing.T) {
+	data := []byte("hello chunk")
+	reservation := newTestChunkReservation(t, int64(len(data)))
+	ingress, _, _ := newChunkTestIngress(t, reservation, nil)
+	useFakeChunkReadDeadline(ingress)
+	client := newChunkTestClient(t, ingress)
+
+	if response := client.Do(chunkBodyRequest(t, chunkTestPath, data)); response.Status != http.StatusCreated {
+		t.Fatalf("first chunk status = %d body = %s", response.Status, response.Body)
+	}
+	retry := client.Do(chunkBodyRequest(t, chunkTestPath, data))
+	if retry.Status != http.StatusOK {
+		t.Fatalf("retry status = %d body = %s", retry.Status, retry.Body)
+	}
+	if !strings.Contains(retry.Body, `"already_staged":true`) {
+		t.Fatalf("retry body = %s", retry.Body)
+	}
+
+	record := chunkTestIntakeStore(ingress).record(reservation.ID)
+	if record.Status != uploads.ChunkIntakeReceiving || len(record.Manifest) != 1 {
+		t.Fatalf("record after the retry = %+v, want one committed chunk", record)
+	}
+	if record.Manifest[0] != (uploads.ChunkManifestEntry{Index: 0, Length: int64(len(data))}) {
+		t.Fatalf("manifest = %+v", record.Manifest)
+	}
+}
+
+// TestChunkIngressPastTheIntakeDeadlineCommitsNothing pins that a request after
+// the pinned deadline neither stages nor records a chunk.
+func TestChunkIngressPastTheIntakeDeadlineCommitsNothing(t *testing.T) {
+	data := []byte("hello chunk")
+	reservation := newTestChunkReservation(t, int64(len(data)))
+	reservation.IntakeExpiresAt = time.Now().Add(-time.Minute)
+	ingress, _, spool := newChunkTestIngress(t, reservation, nil)
+	useFakeChunkReadDeadline(ingress)
+	client := newChunkTestClient(t, ingress)
+
+	response := client.Do(chunkBodyRequest(t, chunkTestPath, data))
+	if response.Status != http.StatusGone {
+		t.Fatalf("status = %d body = %s, want 410 past the intake deadline", response.Status, response.Body)
+	}
+	assertChunkFailureCode(t, response, "expired")
+	assertChunkNotStaged(t, spool, reservation.Token, 0)
+	record := chunkTestIntakeStore(ingress).record(reservation.ID)
+	if len(record.Manifest) != 0 || record.StagingLease != nil {
+		t.Fatalf("expired chunk was recorded: %+v", record)
+	}
+}
+
+// TestChunkIngressFailsWhenTheManifestCommitFails pins that a staged chunk we
+// could not record fails the request: an unrecorded chunk could never complete
+// the intake.
+func TestChunkIngressFailsWhenTheManifestCommitFails(t *testing.T) {
+	data := []byte("hello chunk")
+	reservation := newTestChunkReservation(t, int64(len(data)))
+	ingress, _, _ := newChunkTestIngress(t, reservation, nil)
+	useFakeChunkReadDeadline(ingress)
+	store := chunkTestIntakeStore(ingress)
+	store.saveErr = errors.New("database unavailable")
+	client := newChunkTestClient(t, ingress)
+
+	response := client.Do(chunkBodyRequest(t, chunkTestPath, data))
+	if response.Status != http.StatusInternalServerError {
+		t.Fatalf("status = %d body = %s, want 500 when the record commit fails", response.Status, response.Body)
+	}
+	assertChunkFailureCode(t, response, "chunk_ingest_failed")
+	if record := store.record(reservation.ID); len(record.Manifest) != 0 || record.StagingLease != nil {
+		t.Fatalf("failed commit changed the record: %+v", record)
+	}
+}
+
+// TestChunkIngressFailsClosedWithoutAnIntakeStore pins that an unwired ingress
+// never stages bytes it cannot record.
+func TestChunkIngressFailsClosedWithoutAnIntakeStore(t *testing.T) {
+	data := []byte("hello chunk")
+	reservation := newTestChunkReservation(t, int64(len(data)))
+	ingress, resolver, spool := newChunkTestIngress(t, reservation, nil)
+	useFakeChunkReadDeadline(ingress)
+	ingress.UseChunkIntake(nil)
+	client := newChunkTestClient(t, ingress)
+
+	source := newCountingChunkBody(string(data))
+	request := httptest.NewRequest(http.MethodPut, chunkTestPath, source)
+	request.Header.Set("Content-Type", "application/octet-stream")
+	request.Header.Set(ChunkSHA256Header, chunkDigest(data))
+	request.ContentLength = int64(len(data))
+
+	response := client.Do(request)
+	if response.Status != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d body = %s, want 503", response.Status, response.Body)
+	}
+	assertChunkFailureCode(t, response, "storage_unavailable")
+	if got := source.reads.Load(); got != 0 {
+		t.Fatalf("handler read the body %d times without an intake store", got)
+	}
+	if got := resolver.calls.Load(); got != 0 {
+		t.Fatalf("resolver calls = %d, want 0", got)
+	}
+	assertChunkNotStaged(t, spool, reservation.Token, 0)
 }

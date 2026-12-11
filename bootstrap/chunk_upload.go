@@ -143,7 +143,9 @@ func wireChunkUploads(cfg chunkUploadConfig) error {
 		Factory: chunkUploadFactory{target: factory},
 		Now:     date.Now,
 	}
-	routes.UseChunkIngress(cloudfiles.NewChunkIngress(spool, cfg.reservations))
+	ingress := cloudfiles.NewChunkIngress(spool, cfg.reservations)
+	ingress.UseChunkIntake(uploads.NewPostgresChunkIntakeStore())
+	routes.UseChunkIngress(ingress)
 	routes.UseChunkFinish(cloudfiles.NewChunkFinish(uploads.NewPostgresChunkIntakeStore(), cfg.reservations))
 	UseChunkUploadTransports(transports)
 

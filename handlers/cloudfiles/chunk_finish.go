@@ -28,8 +28,14 @@ type ChunkFinish struct {
 	// transactions runs one unit of work in the caller's transaction. It is a
 	// field so tests can run the same work without a database; production always
 	// uses db.TransactionValue.
-	transactions func(context.Context, func(context.Context) (*web.Response, error)) (*web.Response, error)
+	transactions chunkTransaction
 }
+
+// chunkTransaction runs one unit of work in the caller's transaction. The work
+// returns its own safe failure response for domain refusals and an error for
+// infrastructure failures. It is a function type so tests can run the same work
+// without a database; production always uses db.TransactionValue.
+type chunkTransaction func(context.Context, func(context.Context) (*web.Response, error)) (*web.Response, error)
 
 func NewChunkFinish(store uploads.ChunkIntakeStore, reservations ChunkReservationResolver) *ChunkFinish {
 	return &ChunkFinish{

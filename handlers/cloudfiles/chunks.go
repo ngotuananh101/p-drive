@@ -16,6 +16,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
+	"go.laravel.com/db"
 	"go.laravel.com/web"
 
 	"app/services/uploads"
@@ -70,13 +71,23 @@ type ChunkReservationResolver interface {
 }
 
 // ChunkIngress receives exact chunks for an owned proxy reservation and stages
-// them in the private chunk spool. It is a standard handler because the read
-// deadline requires the synchronous response writer; the route still runs the
+// them in the private chunk spool. A staged chunk is then recorded in the
+// durable intake manifest, so finishing can verify that the committed chunks
+// cover the pinned size. It is a standard handler because the read deadline
+// requires the synchronous response writer; the route still runs the
 // application's auth, CSRF, and finite pre-auth parsing middleware. The route
 // is not mounted until durable reservation wiring exists.
 type ChunkIngress struct {
 	spool        *uploads.ChunkSpool
 	reservations ChunkReservationResolver
+	// intake records every staged chunk. It is nil until bootstrap wires it with
+	// UseChunkIntake; an unwired ingress fails closed rather than staging chunks
+	// it cannot record.
+	intake uploads.ChunkIntakeStore
+	// transactions runs the manifest commit in the caller's transaction. It is a
+	// field so tests can run the same work without a database; production always
+	// uses db.TransactionValue.
+	transactions chunkTransaction
 	slots        chan struct{}
 	now          func(context.Context) time.Time
 	readDeadline time.Duration
@@ -88,13 +99,22 @@ type ChunkIngress struct {
 
 func NewChunkIngress(spool *uploads.ChunkSpool, reservations ChunkReservationResolver) *ChunkIngress {
 	return &ChunkIngress{
-		spool:           spool,
-		reservations:    reservations,
+		spool:        spool,
+		reservations: reservations,
+		transactions: func(ctx context.Context, work func(context.Context) (*web.Response, error)) (*web.Response, error) {
+			return db.TransactionValue(ctx, work)
+		},
 		slots:           make(chan struct{}, DefaultChunkIngressConcurrency),
 		now:             date.Now,
 		readDeadline:    ChunkReadDeadline,
 		setReadDeadline: defaultChunkReadDeadline,
 	}
+}
+
+// UseChunkIntake wires the durable intake store that records every staged chunk
+// in the manifest. It must be called before routes are registered.
+func (h *ChunkIngress) UseChunkIntake(store uploads.ChunkIntakeStore) {
+	h.intake = store
 }
 
 func defaultChunkReadDeadline(w http.ResponseWriter, deadline time.Time) error {
@@ -129,7 +149,7 @@ func (ChunkBodyLimit) Handle(r *web.Request, next web.Next) *web.Response {
 // a bounded read slot, enforces the actual read deadline, and stages the exact
 // chunk. It never falls back to a provider write or a whole-file cap.
 func (h *ChunkIngress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if h == nil || h.spool == nil || h.reservations == nil || h.slots == nil || h.setReadDeadline == nil || h.now == nil {
+	if h == nil || h.spool == nil || h.reservations == nil || h.intake == nil || h.transactions == nil || h.slots == nil || h.setReadDeadline == nil || h.now == nil {
 		writeChunkResponse(w, chunkFailure(errChunkStorageUnavailable))
 		return
 	}
@@ -223,9 +243,66 @@ func (h *ChunkIngress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if staged.AlreadyStaged {
 		status = http.StatusOK
 	}
+
+	// The bytes are durably staged, so only now may the manifest be recorded.
+	// The transaction runs after the body read: holding the row lock across a
+	// slow client read would block every reservation change on the connection.
+	// An unrecorded chunk would never complete the intake, so a failed record
+	// commit fails the request even though the chunk is staged; the retry is
+	// idempotent on both sides.
+	if failure := h.commitChunk(r.Context(), reservation, h.now(r.Context()), index, staged.Length); failure != nil {
+		writeChunkResponse(w, failure)
+		return
+	}
+
 	writeChunkResponse(w, web.JSON(chunkStagedView{
 		Index: staged.Index, Length: staged.Length, SHA256: staged.SHA256, AlreadyStaged: staged.AlreadyStaged,
 	}).WithStatus(status).WithHeader("Cache-Control", "no-store"))
+}
+
+// commitChunk records one staged chunk in the intake manifest. The record is
+// loaded, transitioned, and saved inside the caller's transaction, so the write
+// is serialized with reservation changes. The staging owner token is the
+// intake's own server-side spool token and never a value from the browser. The
+// spool stage and CommitChunk are both idempotent, so a retried chunk commits
+// the same entry again and succeeds.
+func (h *ChunkIngress) commitChunk(ctx context.Context, reservation ChunkReservation, now time.Time, index, length int64) *web.Response {
+	failure, err := h.transactions(ctx, func(ctx context.Context) (*web.Response, error) {
+		for range 3 {
+			record, ok, err := h.intake.Load(ctx, reservation.UserID, reservation.ConnectionID, reservation.ID)
+			if err != nil {
+				return nil, err
+			}
+			if !ok || !chunkIntakeRecordMatches(record, reservation) {
+				return chunkFailure(uploads.ErrReservationNotFound), nil
+			}
+			token := record.Snapshot.SpoolToken
+			leased, err := record.BeginStaging(now, token)
+			if err != nil {
+				return chunkFailure(err), nil
+			}
+			committed, err := leased.CommitChunk(now, token, index, length)
+			if err != nil {
+				return chunkFailure(err), nil
+			}
+			if _, err := h.intake.Save(ctx, committed); err != nil {
+				if errors.Is(err, uploads.ErrChunkIntakeRevision) {
+					continue
+				}
+
+				return nil, err
+			}
+
+			return nil, nil
+		}
+
+		return chunkFailure(uploads.ErrChunkIntakeRevision), nil
+	})
+	if err != nil {
+		return chunkFailure(err)
+	}
+
+	return failure
 }
 
 func (h *ChunkIngress) validateReservation(ctx context.Context, reservation ChunkReservation, userID, connectionID, reservationID int64) error {
@@ -385,6 +462,12 @@ func chunkFailureCode(err error) (string, int) {
 		return "expired", http.StatusGone
 	case errors.Is(err, uploads.ErrChunkIntakeState):
 		return "state_conflict", http.StatusConflict
+	case errors.Is(err, uploads.ErrChunkStagingLease), errors.Is(err, uploads.ErrChunkIntakeConflict), errors.Is(err, uploads.ErrChunkIntakeRevision):
+		return "conflict", http.StatusConflict
+	case errors.Is(err, uploads.ErrInvalidChunkIntake):
+		return "invalid", http.StatusUnprocessableEntity
+	case errors.Is(err, uploads.ErrChunkManifest):
+		return "chunk_manifest_incomplete", http.StatusConflict
 	case errors.Is(err, uploads.ErrReservationCompleted):
 		return "completed", http.StatusConflict
 	case errors.Is(err, uploads.ErrReservationAborted):
