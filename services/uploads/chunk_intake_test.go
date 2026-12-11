@@ -58,6 +58,12 @@ func TestChunkIntakeSnapshotPinsReservationIdentity(t *testing.T) {
 	if !snapshot.ExpiresAt.Equal(startedAt.Add(24 * time.Hour)) {
 		t.Fatalf("snapshot expiry = %v, want the 24 hour ceiling", snapshot.ExpiresAt)
 	}
+	if !snapshot.StartedAt.Equal(startedAt) {
+		t.Fatalf("snapshot start = %v, want the reservation start %v", snapshot.StartedAt, startedAt)
+	}
+	if err := snapshot.ValidateExpiry(); err != nil {
+		t.Fatalf("snapshot expiry is not anchored to its start: %v", err)
+	}
 
 	// The snapshot owns its parent pointer, so later mutation of the
 	// reservation cannot change the pinned destination.
@@ -80,6 +86,38 @@ func TestChunkIntakeSnapshotAllowsAZeroByteUpload(t *testing.T) {
 	}
 	if snapshot.SizeBytes != 0 {
 		t.Fatalf("snapshot size = %d, want 0", snapshot.SizeBytes)
+	}
+}
+
+func TestChunkIntakeSnapshotExpiryIsAnchoredToTheStart(t *testing.T) {
+	startedAt := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+
+	for _, test := range []struct {
+		name      string
+		startedAt time.Time
+		expiresAt time.Time
+		wantErr   bool
+	}{
+		{name: "exact 24 hour ceiling", startedAt: startedAt, expiresAt: startedAt.Add(ChunkIntakeTTL)},
+		{name: "shorter window", startedAt: startedAt, expiresAt: startedAt.Add(10 * time.Minute), wantErr: true},
+		{name: "longer window", startedAt: startedAt, expiresAt: startedAt.Add(ChunkIntakeTTL + time.Second), wantErr: true},
+		{name: "deadline from an earlier start", startedAt: startedAt.Add(-time.Hour), expiresAt: startedAt.Add(ChunkIntakeTTL), wantErr: true},
+		{name: "missing start", expiresAt: startedAt.Add(ChunkIntakeTTL), wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			snapshot := ChunkIntakeSnapshot{StartedAt: test.startedAt, ExpiresAt: test.expiresAt}
+			err := snapshot.ValidateExpiry()
+			if test.wantErr {
+				if !errors.Is(err, ErrInvalidChunkIntake) {
+					t.Fatalf("ValidateExpiry() error = %v, want ErrInvalidChunkIntake", err)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("ValidateExpiry() error = %v", err)
+			}
+		})
 	}
 }
 

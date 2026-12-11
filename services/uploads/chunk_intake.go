@@ -43,7 +43,10 @@ type ChunkIntakeSnapshot struct {
 	DestinationRef string
 	SizeBytes      int64
 	SpoolToken     string
-	ExpiresAt      time.Time
+	// StartedAt is the reservation start the 24 hour deadline is anchored to.
+	// It is pinned once, so recreating the row never shifts the deadline.
+	StartedAt time.Time
+	ExpiresAt time.Time
 }
 
 // NewChunkIntakeSnapshot pins the identity of one proxy reservation. startedAt
@@ -76,6 +79,8 @@ func NewChunkIntakeSnapshot(reservation Reservation, spoolToken string, startedA
 		return ChunkIntakeSnapshot{}, invalidChunkIntake("intake start time is required")
 	}
 
+	start := startedAt.UTC()
+
 	return ChunkIntakeSnapshot{
 		ReservationID:  reservation.ID,
 		UserID:         reservation.UserID,
@@ -87,8 +92,24 @@ func NewChunkIntakeSnapshot(reservation Reservation, spoolToken string, startedA
 		DestinationRef: reservation.DestinationRef,
 		SizeBytes:      reservation.SizeBytes,
 		SpoolToken:     spoolToken,
-		ExpiresAt:      startedAt.UTC().Add(ChunkIntakeTTL),
+		StartedAt:      start,
+		ExpiresAt:      start.Add(ChunkIntakeTTL),
 	}, nil
+}
+
+// ValidateExpiry reports whether the pinned deadline is exactly the intake
+// ceiling measured from the reservation start. A snapshot restored from storage
+// is checked rather than trusted: a drifted deadline would silently cut short
+// or extend the window that holds abandoned chunks.
+func (s ChunkIntakeSnapshot) ValidateExpiry() error {
+	if s.StartedAt.IsZero() {
+		return invalidChunkIntake("intake start time is required")
+	}
+	if !s.ExpiresAt.Equal(s.StartedAt.Add(ChunkIntakeTTL)) {
+		return invalidChunkIntake("intake deadline is not the 24 hour ceiling from the start")
+	}
+
+	return nil
 }
 
 // ChunkManifestEntry is one committed chunk: a zero-based index and the exact
