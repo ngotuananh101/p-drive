@@ -264,8 +264,8 @@ func TestChunkFinishQueuesAndRepeatsIdempotently(t *testing.T) {
 		t.Fatalf("repeat body = %s", repeat.Body)
 	}
 	repeated := store.record(reservation.ID)
-	if repeated.Version != 3 || repeated.Handoff == nil || !repeated.Handoff.QueuedAt.Equal(chunkFinishNow) {
-		t.Fatalf("repeat changed the handoff: %+v", repeated)
+	if repeated.Version != 2 || repeated.Handoff == nil || !repeated.Handoff.QueuedAt.Equal(chunkFinishNow) {
+		t.Fatalf("a repeated finish must not bump the revision that a worker claim depends on: %+v", repeated)
 	}
 }
 

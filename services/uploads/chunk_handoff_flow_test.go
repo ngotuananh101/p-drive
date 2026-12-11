@@ -223,3 +223,27 @@ func TestChunkIntakeCancelOnlyBeforeTheProviderClaim(t *testing.T) {
 		t.Fatalf("cancel after expiry error = %v, want ErrChunkIntakeExpired", err)
 	}
 }
+
+func TestChunkReleaseProviderClaimReturnsOnlyAnUnstartedWrite(t *testing.T) {
+	now := testHandoffStart
+	claimed, err := completedRecord(t, 10).ClaimProviderWrite(now)
+	if err != nil {
+		t.Fatalf("ClaimProviderWrite() error = %v", err)
+	}
+
+	released, err := claimed.ReleaseProviderClaim()
+	if err != nil {
+		t.Fatalf("ReleaseProviderClaim() error = %v", err)
+	}
+	if released.Status != ChunkIntakeQueued || released.ProviderClaim != nil {
+		t.Fatalf("released record = %q claim=%+v, want queued without a claim", released.Status, released.ProviderClaim)
+	}
+
+	// Releasing is only for the window before the provider call, so a queued or
+	// terminal record must refuse it.
+	for _, record := range []ChunkIntakeRecord{completedRecord(t, 10), released} {
+		if _, err := record.ReleaseProviderClaim(); !errors.Is(err, ErrChunkIntakeState) {
+			t.Fatalf("release from %q error = %v, want ErrChunkIntakeState", record.Status, err)
+		}
+	}
+}

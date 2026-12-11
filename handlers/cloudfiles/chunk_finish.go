@@ -76,6 +76,9 @@ func (h *ChunkFinish) Finish(r *web.Request) *web.Response {
 				return chunkIntakeFailure(err)
 			}
 		case uploads.ChunkIntakeQueued:
+			// Already handed off: a repeated finish must not bump the revision,
+			// because that would invalidate a worker's claim compare-and-set.
+			return uploadResponse(chunkFinishView{Status: string(record.Status)})
 		default:
 			return chunkIntakeStatusFailure(record.Status)
 		}

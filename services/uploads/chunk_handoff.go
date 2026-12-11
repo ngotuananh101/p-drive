@@ -260,6 +260,22 @@ func (r ChunkIntakeRecord) Cancel(now time.Time) (ChunkIntakeRecord, error) {
 	return r, nil
 }
 
+// ReleaseProviderClaim returns a claimed but not yet started write to the queue.
+// It exists only for the window between saving the claim and the first provider
+// call: a canceled context or a resolution failure there must not consume the
+// handoff. Once a provider call has been attempted the record must stay terminal
+// (verified, unconfirmed, or failed), so callers never release after Write.
+func (r ChunkIntakeRecord) ReleaseProviderClaim() (ChunkIntakeRecord, error) {
+	if r.Status != ChunkIntakeTransferring || r.ProviderClaim == nil {
+		return r, fmt.Errorf("%w: status is %q", ErrChunkIntakeState, r.Status)
+	}
+
+	r.Status = ChunkIntakeQueued
+	r.ProviderClaim = nil
+
+	return r, nil
+}
+
 func (r ChunkIntakeRecord) authorizeStaging(now time.Time, ownerToken string) error {
 	lease := r.StagingLease
 	switch {

@@ -14,6 +14,12 @@ import (
 // context was canceled or ran out of time.
 const chunkUploadSaveTimeout = 5 * time.Second
 
+// chunkUploadClaimRecovery is how long a claimed write may stay in the
+// transferring status before the claim is treated as abandoned. The record is
+// then marked unconfirmed, never re-sent: the provider call may have reached the
+// provider even though its outcome was never recorded.
+const chunkUploadClaimRecovery = 12 * time.Hour
+
 var (
 	// errChunkUploadUnwired reports a missing bootstrap wiring: the worker never
 	// guesses a queue, connection, or spool.
@@ -27,8 +33,9 @@ var (
 // only one save wins, so exactly one worker owns the provider write.
 type ChunkUploadQueue interface {
 	uploads.ChunkIntakeStore
-	// NextQueued returns one intake in the queued status. The bool is false when
-	// no intake is queued.
+	// NextQueued returns one intake the worker may act on: a queued intake to
+	// transfer, or a transferring intake whose claim is older than the recovery
+	// window. The bool is false when neither exists.
 	NextQueued(ctx context.Context) (uploads.ChunkIntakeRecord, bool, error)
 }
 
@@ -87,6 +94,9 @@ func (w *ChunkUploadWorker) Run(ctx context.Context) (bool, error) {
 	if !ok {
 		return false, nil
 	}
+	if record.Status == uploads.ChunkIntakeTransferring {
+		return true, w.recoverAbandonedClaim(ctx, record)
+	}
 	claimed, err := record.ClaimProviderWrite(w.now(ctx))
 	if err != nil {
 		// The queued view is stale: another worker already claimed the intake.
@@ -110,11 +120,11 @@ func (w *ChunkUploadWorker) transfer(ctx context.Context, record uploads.ChunkIn
 	// A claim persisted, but no provider call has started yet; a canceled worker
 	// can still fail this intake definitively.
 	if err := ctx.Err(); err != nil {
-		return w.markFailed(ctx, record, chunkUploadFailureCode(err))
+		return w.release(ctx, record, chunkUploadFailureCode(err))
 	}
 	target, err := w.Factory.Open(ctx, record)
 	if err != nil {
-		return w.markFailed(ctx, record, chunkUploadFailureCode(err))
+		return w.release(ctx, record, chunkUploadFailureCode(err))
 	}
 	// The factory may only return the pinned write path. Anything else is a
 	// redirection and fails before the provider is touched.
@@ -123,7 +133,7 @@ func (w *ChunkUploadWorker) transfer(ctx context.Context, record uploads.ChunkIn
 	}
 	body, err := uploads.NewChunkReader(ctx, target.Spool, record.Snapshot.SpoolToken, record.Snapshot.SizeBytes)
 	if err != nil {
-		return w.markFailed(ctx, record, chunkUploadFailureCode(err))
+		return w.release(ctx, record, chunkUploadFailureCode(err))
 	}
 	writeErr := func() error {
 		defer body.Close()
@@ -139,6 +149,28 @@ func (w *ChunkUploadWorker) transfer(ctx context.Context, record uploads.ChunkIn
 	default:
 		return w.markFailed(ctx, record, chunkUploadFailureCode(writeErr))
 	}
+}
+
+// release returns a claim to the queue when nothing reached the provider. The
+// handoff survives a shutdown or a resolution failure instead of being failed.
+func (w *ChunkUploadWorker) release(ctx context.Context, record uploads.ChunkIntakeRecord, code string) error {
+	released, err := record.ReleaseProviderClaim()
+	if err != nil {
+		return w.markFailed(ctx, record, code)
+	}
+
+	return w.save(ctx, released)
+}
+
+// recoverAbandonedClaim records the ambiguous outcome of a claim whose worker
+// stopped. The provider may have accepted the write, so it is never re-sent.
+func (w *ChunkUploadWorker) recoverAbandonedClaim(ctx context.Context, record uploads.ChunkIntakeRecord) error {
+	claim := record.ProviderClaim
+	if claim != nil && w.now(ctx).Sub(claim.ClaimedAt) < chunkUploadClaimRecovery {
+		return nil
+	}
+
+	return w.markUnconfirmed(ctx, record)
 }
 
 func (w *ChunkUploadWorker) markVerified(ctx context.Context, record uploads.ChunkIntakeRecord) error {

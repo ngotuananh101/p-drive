@@ -490,7 +490,7 @@ func TestRunChunkUploadZeroByteUploadDoesNotTouchTheSpool(t *testing.T) {
 	}
 }
 
-func TestRunChunkUploadMarksFailedWhenTheChunkReaderIsUnavailable(t *testing.T) {
+func TestRunChunkUploadRequeuesWhenTheChunkReaderIsUnavailable(t *testing.T) {
 	record := queuedChunkUpload(t, 4)
 	record.Snapshot.SpoolToken = "not-a-spool-token"
 	harness := newChunkUploadHarnessForRecord(t, record, 1)
@@ -500,11 +500,10 @@ func TestRunChunkUploadMarksFailedWhenTheChunkReaderIsUnavailable(t *testing.T) 
 		t.Fatalf("RunChunkUpload() = %v, %v; want true, nil", claimed, err)
 	}
 	stored := harness.store.stored(t, chunkUploadReservationID)
-	if stored.Status != uploads.ChunkIntakeFailed {
-		t.Fatalf("status = %q, want failed", stored.Status)
-	}
-	if stored.FailureCode != "invalid_chunk" {
-		t.Fatalf("failure code = %q, want invalid_chunk", stored.FailureCode)
+	// Nothing reached the provider, so the handoff survives for another attempt
+	// instead of being consumed as a failure.
+	if stored.Status != uploads.ChunkIntakeQueued || stored.ProviderClaim != nil {
+		t.Fatalf("status = %q claim = %+v, want queued without a claim", stored.Status, stored.ProviderClaim)
 	}
 	if got := harness.transport.writeCount(); got != 0 {
 		t.Fatalf("provider writes = %d, want no provider call", got)
@@ -545,5 +544,45 @@ func TestRunChunkUploadFailsClosedWithoutWiring(t *testing.T) {
 	t.Cleanup(func() { DefaultChunkUploadWorker = previous })
 	if claimed, err := RunChunkUpload(context.Background()); err == nil || claimed {
 		t.Fatalf("RunChunkUpload() = %v, %v; want false and an unwired error", claimed, err)
+	}
+}
+
+func TestRunChunkUploadRecoversAnAbandonedClaimAsUnconfirmed(t *testing.T) {
+	record := queuedChunkUpload(t, 4)
+	record.Status = uploads.ChunkIntakeTransferring
+	record.ProviderClaim = &uploads.ChunkProviderClaim{ClaimedAt: chunkUploadNow.Add(-13 * time.Hour)}
+	harness := newChunkUploadHarnessForRecord(t, record, 1)
+
+	claimed, err := RunChunkUpload(context.Background())
+	if err != nil || !claimed {
+		t.Fatalf("RunChunkUpload() = %v, %v; want true, nil", claimed, err)
+	}
+	stored := harness.store.stored(t, chunkUploadReservationID)
+	// The abandoned worker may have reached the provider, so recovery records an
+	// unconfirmed outcome and never re-sends the file.
+	if stored.Status != uploads.ChunkIntakeUnconfirmed {
+		t.Fatalf("status = %q, want unconfirmed", stored.Status)
+	}
+	if got := harness.transport.writeCount(); got != 0 {
+		t.Fatalf("provider writes = %d, want no provider call during recovery", got)
+	}
+}
+
+func TestRunChunkUploadLeavesAFreshClaimToItsWorker(t *testing.T) {
+	record := queuedChunkUpload(t, 4)
+	record.Status = uploads.ChunkIntakeTransferring
+	record.ProviderClaim = &uploads.ChunkProviderClaim{ClaimedAt: chunkUploadNow.Add(-time.Hour)}
+	harness := newChunkUploadHarnessForRecord(t, record, 1)
+
+	claimed, err := RunChunkUpload(context.Background())
+	if err != nil || !claimed {
+		t.Fatalf("RunChunkUpload() = %v, %v; want true, nil", claimed, err)
+	}
+	stored := harness.store.stored(t, chunkUploadReservationID)
+	if stored.Status != uploads.ChunkIntakeTransferring {
+		t.Fatalf("status = %q, want transferring", stored.Status)
+	}
+	if got := harness.transport.writeCount(); got != 0 {
+		t.Fatalf("provider writes = %d, want the active worker to keep ownership", got)
 	}
 }
