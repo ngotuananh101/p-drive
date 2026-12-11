@@ -64,6 +64,9 @@ type ChunkIntakeRecord struct {
 	Handoff       *ChunkIntakeHandoff
 	ProviderClaim *ChunkProviderClaim
 	FailureCode   string
+	// Version is the optimistic revision of the persisted record. See
+	// ChunkIntakeStore.
+	Version int64
 }
 
 // NewChunkIntakeRecord starts the record for an already pinned snapshot in the
