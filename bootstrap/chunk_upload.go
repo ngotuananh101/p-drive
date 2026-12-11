@@ -12,6 +12,7 @@ import (
 	"app/handlers/cloudfiles"
 	"app/jobs"
 	"app/routes"
+	"app/services/cloudstorage"
 	"app/services/uploads"
 )
 
@@ -30,21 +31,43 @@ const (
 	defaultChunkSpoolRoot = "storage/framework/chunk-spool"
 )
 
-// errChunkUploadTransportsUnwired fails activation instead of accepting chunks
-// that no worker could transfer. Provider stream transports are wired by the
-// same integration that enables the legacy proxy upload routes; Dropbox and
-// OneDrive remain a separate decision.
-var errChunkUploadTransportsUnwired = errors.New("chunk upload activation requires stream transport wiring")
+// errChunkUploadCredentialCipher fails activation instead of accepting chunks
+// that no worker could transfer. Stored connection credentials are sealed with a
+// key derived from APP_KEY, so without it no provider transport can be built;
+// the provider write path remains a separate decision for Dropbox and OneDrive.
+var errChunkUploadCredentialCipher = errors.New("chunk upload activation requires APP_KEY to open stored connection credentials")
 
 // chunkUploadTransports is the provider stream transport seam. Production
-// supplies it through UseChunkUploadTransports; it mirrors
-// routes.UseUploadTransports and stays nil until those adapters are wired.
+// builds it from the app key through newChunkUploadTransports, or an integration
+// supplies it directly through UseChunkUploadTransports; it stays nil while
+// activation is off.
 var chunkUploadTransports uploads.ChunkStreamTransportBuilder
 
 // UseChunkUploadTransports enables the chunk transfer worker. It must be called
 // before routes are registered.
 func UseChunkUploadTransports(transports uploads.ChunkStreamTransportBuilder) {
 	chunkUploadTransports = transports
+}
+
+// newChunkUploadTransports builds the production provider transport seam from
+// the same cloud credential cipher the legacy proxy path uses: the existing S3
+// and Google Drive stream adapters, opened with the stored credential payload of
+// the owned connection on each transfer. Anything else stays a definitive
+// unsupported-provider error, never a silent fallback.
+func newChunkUploadTransports(appKey string) (uploads.ChunkStreamTransportBuilder, error) {
+	if appKey == "" {
+		return nil, errChunkUploadCredentialCipher
+	}
+	cipher, err := cloudstorage.NewCredentialCipher(appKey)
+	if err != nil {
+		return nil, fmt.Errorf("chunk upload credential cipher: %w", err)
+	}
+	builder, err := uploads.NewChunkTransportBuilder(cipher, uploads.NewPostgresChunkConnectionReader())
+	if err != nil {
+		return nil, fmt.Errorf("build chunk upload transports: %w", err)
+	}
+
+	return builder, nil
 }
 
 // RegisterChunkUploads wires the default-off proxy chunk activation. It runs
@@ -68,6 +91,7 @@ func RegisterChunkUploads(app *laravel.Registrar) error {
 		spoolRoot:    spoolRoot,
 		transports:   chunkUploadTransports,
 		reservations: reservations,
+		appKey:       app.Config().App.Key,
 	})
 }
 
@@ -77,6 +101,9 @@ type chunkUploadConfig struct {
 	spoolRoot    string
 	transports   uploads.ChunkStreamTransportBuilder
 	reservations cloudfiles.ChunkReservationResolver
+	// appKey builds the provider transport seam when no integration supplied
+	// transports directly. An empty key fails activation closed.
+	appKey string
 }
 
 // registerChunkUploads wires every seam or none of them. A partial activation
@@ -90,8 +117,13 @@ func registerChunkUploads(enabled bool, cfg chunkUploadConfig) error {
 }
 
 func wireChunkUploads(cfg chunkUploadConfig) error {
-	if cfg.transports == nil {
-		return errChunkUploadTransportsUnwired
+	transports := cfg.transports
+	if transports == nil {
+		built, err := newChunkUploadTransports(cfg.appKey)
+		if err != nil {
+			return err
+		}
+		transports = built
 	}
 	if cfg.reservations == nil {
 		return errors.New("chunk upload activation requires a reservation resolver")
@@ -100,7 +132,7 @@ func wireChunkUploads(cfg chunkUploadConfig) error {
 	if err != nil {
 		return fmt.Errorf("open chunk spool: %w", err)
 	}
-	factory, err := uploads.NewPostgresChunkUploadFactory(uploads.NewPostgresStore(), cfg.transports, cfg.spoolRoot)
+	factory, err := uploads.NewPostgresChunkUploadFactory(uploads.NewPostgresStore(), transports, cfg.spoolRoot)
 	if err != nil {
 		_ = spool.Close()
 
@@ -113,6 +145,7 @@ func wireChunkUploads(cfg chunkUploadConfig) error {
 	}
 	routes.UseChunkIngress(cloudfiles.NewChunkIngress(spool, cfg.reservations))
 	routes.UseChunkFinish(cloudfiles.NewChunkFinish(uploads.NewPostgresChunkIntakeStore(), cfg.reservations))
+	UseChunkUploadTransports(transports)
 
 	return nil
 }

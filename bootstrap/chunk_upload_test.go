@@ -18,6 +18,7 @@ import (
 const chunkRouteStore = "clouds.items.uploads.chunks.store"
 const chunkRouteFinish = "clouds.items.uploads.chunks.finish"
 const chunkRouteStatus = "clouds.items.uploads.chunks.status"
+const chunkTestAppKey = "0123456789abcdef0123456789abcdef"
 
 func TestChunkUploadsStayOffByDefault(t *testing.T) {
 	resetChunkUploadSeams(t)
@@ -25,6 +26,7 @@ func TestChunkUploadsStayOffByDefault(t *testing.T) {
 		spoolRoot:    newChunkUploadSpoolRoot(t),
 		transports:   fakeChunkUploadTransports{},
 		reservations: fakeChunkReservations{},
+		appKey:       chunkTestAppKey,
 	}
 	if err := registerChunkUploads(false, cfg); err != nil {
 		t.Fatalf("registerChunkUploads(false) = %v, want nil", err)
@@ -32,16 +34,72 @@ func TestChunkUploadsStayOffByDefault(t *testing.T) {
 	assertChunkUploadSeamsOff(t)
 }
 
-func TestChunkUploadWiringRequiresTransportSeam(t *testing.T) {
+func TestChunkUploadWiringFailsClosedWithoutBuildableTransports(t *testing.T) {
 	resetChunkUploadSeams(t)
 	cfg := chunkUploadConfig{
 		spoolRoot:    newChunkUploadSpoolRoot(t),
 		reservations: fakeChunkReservations{},
 	}
-	if err := registerChunkUploads(true, cfg); !errors.Is(err, errChunkUploadTransportsUnwired) {
-		t.Fatalf("registerChunkUploads(true) = %v, want the transport seam error", err)
+	if err := registerChunkUploads(true, cfg); !errors.Is(err, errChunkUploadCredentialCipher) {
+		t.Fatalf("registerChunkUploads(true) = %v, want the credential cipher error", err)
 	}
 	assertChunkUploadSeamsOff(t)
+}
+
+func TestChunkUploadWiringRejectsInvalidAppKey(t *testing.T) {
+	resetChunkUploadSeams(t)
+	cfg := chunkUploadConfig{
+		spoolRoot:    newChunkUploadSpoolRoot(t),
+		reservations: fakeChunkReservations{},
+		appKey:       "short",
+	}
+	if err := registerChunkUploads(true, cfg); err == nil {
+		t.Fatal("registerChunkUploads(true) = nil, want the app key rejected")
+	}
+	assertChunkUploadSeamsOff(t)
+}
+
+// Flag-on must build the provider transport builder itself and mount every
+// chunk route, so a connection with unreadable credentials fails per transfer
+// instead of silently accepting uploads no worker can move.
+func TestChunkUploadWiringBuildsTransportsWhenEnabled(t *testing.T) {
+	resetChunkUploadSeams(t)
+	cfg := chunkUploadConfig{
+		spoolRoot:    newChunkUploadSpoolRoot(t),
+		reservations: fakeChunkReservations{},
+		appKey:       chunkTestAppKey,
+	}
+	if err := registerChunkUploads(true, cfg); err != nil {
+		t.Fatalf("registerChunkUploads(true) = %v, want nil", err)
+	}
+	if _, ok := chunkUploadTransports.(*uploads.ChunkTransportBuilder); !ok {
+		t.Fatalf("transport seam = %T, want the provider transport builder", chunkUploadTransports)
+	}
+	if worker := jobs.DefaultChunkUploadWorker; worker == nil || worker.Factory == nil {
+		t.Fatalf("worker = %+v, want the chunk factory wired", worker)
+	}
+	mounted := chunkRouteNames(t)
+	for _, name := range []string{chunkRouteStore, chunkRouteFinish, chunkRouteStatus} {
+		if !mounted[name] {
+			t.Fatalf("chunk route %q is not mounted after activation: %v", name, mounted)
+		}
+	}
+}
+
+func TestNewChunkUploadTransportsBuildsFromAppKey(t *testing.T) {
+	transports, err := newChunkUploadTransports(chunkTestAppKey)
+	if err != nil {
+		t.Fatalf("newChunkUploadTransports() = %v, want a builder", err)
+	}
+	if transports == nil {
+		t.Fatal("newChunkUploadTransports() = nil, want a builder")
+	}
+	if _, err := newChunkUploadTransports(""); !errors.Is(err, errChunkUploadCredentialCipher) {
+		t.Fatalf("newChunkUploadTransports(\"\") = %v, want the missing key error", err)
+	}
+	if _, err := newChunkUploadTransports("short"); err == nil {
+		t.Fatal("newChunkUploadTransports(\"short\") = nil, want the invalid key rejected")
+	}
 }
 
 func TestChunkUploadWiringMountsEverySeamWhenEnabled(t *testing.T) {
@@ -113,6 +171,9 @@ func assertChunkUploadSeamsOff(t *testing.T) {
 
 	if jobs.DefaultChunkUploadWorker != nil {
 		t.Fatalf("worker = %+v, want nil while activation is off", jobs.DefaultChunkUploadWorker)
+	}
+	if chunkUploadTransports != nil {
+		t.Fatalf("transport seam = %T, want nil while activation is off", chunkUploadTransports)
 	}
 	if mounted := chunkRouteNames(t); len(mounted) != 0 {
 		t.Fatalf("chunk routes mounted while activation is off: %v", mounted)
