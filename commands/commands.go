@@ -8,4 +8,5 @@ var All = []laravel.Command{
 	&CheckSMTP{},
 	&PurgeCloudTrash{},
 	&WorkCloudFolders{},
+	&WorkChunkUploads{},
 }
