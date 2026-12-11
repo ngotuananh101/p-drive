@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"net/http"
+
 	"go.laravel.com/auth"
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
@@ -14,6 +16,17 @@ import (
 // It stays nil in this slice, so no upload route is registered until the
 // reviewed stream transport and multipart client are wired.
 var uploadTransports cloudfiles.UploadTransportProvider
+
+// chunkIngress is the integration seam for the durable chunk reservation
+// resolver and private spool. It stays nil in this slice, so the chunk route is
+// not mounted until those are wired.
+var chunkIngress *cloudfiles.ChunkIngress
+
+// UseChunkIngress enables the inactive chunk ingress route. Integration must
+// call it before routes are registered.
+func UseChunkIngress(ingress *cloudfiles.ChunkIngress) {
+	chunkIngress = ingress
+}
 
 // UseUploadTransports enables the upload routes. Integration must call it before
 // routes are registered.
@@ -47,6 +60,17 @@ func cloudRoutes(route *routing.Router) {
 	clouds.Get("/clouds/{connection}/folder-operations", cloudfiles.FolderOperationStatus).Name("clouds.folder-operations.index")
 	clouds.Post("/clouds/{connection}/trash/{item}/restore-tree", cloudfiles.QueueFolderRestore).Name("clouds.trash.restore-tree")
 	registerUploadRoutes(clouds)
+	registerChunkIngress(clouds)
+}
+
+func registerChunkIngress(clouds *routing.Router) {
+	if chunkIngress == nil {
+		return
+	}
+	clouds.Handle(http.MethodPut+" /clouds/{connection}/items/uploads/{upload}/chunks/{index}", chunkIngress).
+		Middleware(cloudfiles.ChunkBodyLimit{}).
+		Timeout(0).
+		Name("clouds.items.uploads.chunks.store")
 }
 
 func registerUploadRoutes(clouds *routing.Router) {
