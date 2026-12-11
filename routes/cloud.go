@@ -59,7 +59,6 @@ func cloudRoutes(route *routing.Router) {
 	clouds.Get("/clouds/{connection}/items/{item}/download", cloudfiles.Download).Name("clouds.items.download")
 	clouds.Get("/clouds/{connection}/items/{item}/preview", cloudfiles.Preview).Name("clouds.items.preview")
 	clouds.Get("/clouds/{connection}/items/{item}/preview-content", cloudfiles.PreviewContent).Name("clouds.items.preview-content")
-	clouds.Post("/clouds/{connection}/items/upload", cloudfiles.Upload).Limits(web.Limits{Uploads: 16 << 20}).Name("clouds.items.upload")
 	clouds.Post("/clouds/{connection}/items/folders", cloudfiles.CreateFolder).Name("clouds.items.folders")
 	clouds.Patch("/clouds/{connection}/items/{item}/name", cloudfiles.Rename).Name("clouds.items.name")
 	clouds.Patch("/clouds/{connection}/items/{item}/parent", cloudfiles.Move).Name("clouds.items.parent")
@@ -70,6 +69,7 @@ func cloudRoutes(route *routing.Router) {
 	clouds.Post("/clouds/{connection}/folders/{item}/operations", cloudfiles.QueueFolderOperation).Name("clouds.folders.operations")
 	clouds.Get("/clouds/{connection}/folder-operations", cloudfiles.FolderOperationStatus).Name("clouds.folder-operations.index")
 	clouds.Post("/clouds/{connection}/trash/{item}/restore-tree", cloudfiles.QueueFolderRestore).Name("clouds.trash.restore-tree")
+	registerLegacyUploadRoute(clouds)
 	registerUploadRoutes(clouds)
 	registerChunkIngress(clouds)
 	registerChunkFinish(clouds)
@@ -94,6 +94,18 @@ func registerChunkIngress(clouds *routing.Router) {
 		Middleware(cloudfiles.ChunkBodyLimit{}).
 		Timeout(0).
 		Name("clouds.items.uploads.chunks.store")
+}
+
+// registerLegacyUploadRoute keeps the whole-file proxy upload only while the
+// chunk intake is unwired. Once chunk intake is enabled the browser stages
+// chunks and the retired route disappears.
+func registerLegacyUploadRoute(clouds *routing.Router) {
+	if chunkIngress != nil || chunkFinish != nil {
+		return
+	}
+	clouds.Post("/clouds/{connection}/items/upload", cloudfiles.Upload).
+		Limits(web.Limits{Uploads: 16 << 20}).
+		Name("clouds.items.upload")
 }
 
 func registerUploadRoutes(clouds *routing.Router) {
