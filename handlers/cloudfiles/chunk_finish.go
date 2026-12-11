@@ -100,7 +100,8 @@ func (h *ChunkFinish) Finish(r *web.Request) *web.Response {
 			if err != nil {
 				return chunkIntakeFailure(err), nil
 			}
-			if err := h.store.Save(ctx, finished); err != nil {
+			stored, err := h.store.Save(ctx, finished)
+			if err != nil {
 				if errors.Is(err, uploads.ErrChunkIntakeRevision) {
 					continue
 				}
@@ -108,7 +109,7 @@ func (h *ChunkFinish) Finish(r *web.Request) *web.Response {
 				return nil, err
 			}
 
-			return uploadResponse(chunkFinishView{Status: string(finished.Status)}), nil
+			return uploadResponse(chunkFinishView{Status: string(stored.Status)}), nil
 		}
 
 		return chunkIntakeFailure(uploads.ErrChunkIntakeRevision), nil

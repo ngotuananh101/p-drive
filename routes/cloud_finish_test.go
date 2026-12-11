@@ -18,7 +18,9 @@ func (inertChunkFinishStore) Load(context.Context, int64, int64, int64) (uploads
 	return uploads.ChunkIntakeRecord{}, false, nil
 }
 
-func (inertChunkFinishStore) Save(context.Context, uploads.ChunkIntakeRecord) error { return nil }
+func (inertChunkFinishStore) Save(_ context.Context, record uploads.ChunkIntakeRecord) (uploads.ChunkIntakeRecord, error) {
+	return record, nil
+}
 
 func TestChunkFinishRoutesStayUnmountedUntilWired(t *testing.T) {
 	t.Cleanup(func() { UseChunkFinish(nil) })

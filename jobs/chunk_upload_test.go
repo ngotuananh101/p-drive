@@ -155,24 +155,24 @@ func (f *fakeChunkUploadStore) Load(_ context.Context, userID, connectionID, res
 	return cloneChunkUploadRecord(record), true, nil
 }
 
-func (f *fakeChunkUploadStore) Save(_ context.Context, record uploads.ChunkIntakeRecord) error {
+func (f *fakeChunkUploadStore) Save(_ context.Context, record uploads.ChunkIntakeRecord) (uploads.ChunkIntakeRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.saveAttempts++
 	if f.saveErr != nil {
-		return f.saveErr
+		return uploads.ChunkIntakeRecord{}, f.saveErr
 	}
 	id := record.Snapshot.ReservationID
 	stored, exists := f.rows[id]
 	if exists && record.Version != stored.Version {
 		f.saveConflicts++
 
-		return fmt.Errorf("%w: stored revision %d, saved revision %d", uploads.ErrChunkIntakeRevision, stored.Version, record.Version)
+		return uploads.ChunkIntakeRecord{}, fmt.Errorf("%w: stored revision %d, saved revision %d", uploads.ErrChunkIntakeRevision, stored.Version, record.Version)
 	}
 	if !exists && record.Version != 0 {
 		f.saveConflicts++
 
-		return fmt.Errorf("%w: no stored record at revision %d", uploads.ErrChunkIntakeRevision, record.Version)
+		return uploads.ChunkIntakeRecord{}, fmt.Errorf("%w: no stored record at revision %d", uploads.ErrChunkIntakeRevision, record.Version)
 	}
 	saved := cloneChunkUploadRecord(record)
 	saved.Version = record.Version + 1
@@ -181,7 +181,7 @@ func (f *fakeChunkUploadStore) Save(_ context.Context, record uploads.ChunkIntak
 	}
 	f.rows[id] = saved
 
-	return nil
+	return cloneChunkUploadRecord(saved), nil
 }
 
 func (f *fakeChunkUploadStore) stored(t *testing.T, reservationID int64) uploads.ChunkIntakeRecord {

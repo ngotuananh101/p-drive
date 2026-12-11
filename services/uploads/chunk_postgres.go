@@ -211,21 +211,23 @@ func (PostgresChunkIntakeStore) Load(ctx context.Context, userID, connectionID, 
 // is a new intake and is inserted; anything else is a compare-and-set, and a
 // stale revision leaves the stored row untouched and returns
 // ErrChunkIntakeRevision.
-func (store PostgresChunkIntakeStore) Save(ctx context.Context, record ChunkIntakeRecord) error {
+func (store PostgresChunkIntakeStore) Save(ctx context.Context, record ChunkIntakeRecord) (ChunkIntakeRecord, error) {
 	if record.Version == 0 {
-		_, err := store.Create(ctx, record)
-
-		return err
+		return store.Create(ctx, record)
 	}
 	values := append(chunkIntakeMutableValues(record),
 		record.Snapshot.ReservationID, record.Snapshot.UserID, record.Snapshot.ConnectionID, record.Version)
 	result, err := db.Exec(ctx, chunkIntakeUpdateSQL, values...)
 	if err != nil {
-		return err
+		return ChunkIntakeRecord{}, err
 	}
 	affected, err := result.RowsAffected()
+	if err := chunkIntakeRevision(affected, err); err != nil {
+		return ChunkIntakeRecord{}, err
+	}
+	record.Version++
 
-	return chunkIntakeRevision(affected, err)
+	return record, nil
 }
 
 // Create inserts a new intake at its first revision and returns the stored

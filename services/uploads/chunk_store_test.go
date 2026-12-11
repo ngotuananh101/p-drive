@@ -38,7 +38,7 @@ func (f *fakeChunkIntakeStore) Load(_ context.Context, userID, connectionID, res
 	return record, ok, nil
 }
 
-func (f *fakeChunkIntakeStore) Save(_ context.Context, record ChunkIntakeRecord) error {
+func (f *fakeChunkIntakeStore) Save(_ context.Context, record ChunkIntakeRecord) (ChunkIntakeRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -72,7 +72,7 @@ func (tx fakeChunkIntakeTx) Load(_ context.Context, userID, connectionID, reserv
 	return record, ok, nil
 }
 
-func (tx fakeChunkIntakeTx) Save(_ context.Context, record ChunkIntakeRecord) error {
+func (tx fakeChunkIntakeTx) Save(_ context.Context, record ChunkIntakeRecord) (ChunkIntakeRecord, error) {
 	return saveChunkIntakeRecord(tx.rows, record)
 }
 
@@ -82,24 +82,24 @@ func loadChunkIntakeRecord(rows map[chunkIntakeKey]ChunkIntakeRecord, userID, co
 	return cloneChunkIntakeRecord(record), ok
 }
 
-func saveChunkIntakeRecord(rows map[chunkIntakeKey]ChunkIntakeRecord, record ChunkIntakeRecord) error {
+func saveChunkIntakeRecord(rows map[chunkIntakeKey]ChunkIntakeRecord, record ChunkIntakeRecord) (ChunkIntakeRecord, error) {
 	key, err := chunkIntakeRecordKey(record)
 	if err != nil {
-		return err
+		return ChunkIntakeRecord{}, err
 	}
 	stored, exists := rows[key]
 	switch {
 	case exists && record.Version != stored.Version:
-		return fmt.Errorf("%w: stored revision %d, record revision %d", ErrChunkIntakeRevision, stored.Version, record.Version)
+		return ChunkIntakeRecord{}, fmt.Errorf("%w: stored revision %d, record revision %d", ErrChunkIntakeRevision, stored.Version, record.Version)
 	case !exists && record.Version != 0:
-		return fmt.Errorf("%w: no stored record at revision %d", ErrChunkIntakeRevision, record.Version)
+		return ChunkIntakeRecord{}, fmt.Errorf("%w: no stored record at revision %d", ErrChunkIntakeRevision, record.Version)
 	}
 
 	saved := cloneChunkIntakeRecord(record)
 	saved.Version = record.Version + 1
 	rows[key] = saved
 
-	return nil
+	return cloneChunkIntakeRecord(saved), nil
 }
 
 func chunkIntakeRecordKey(record ChunkIntakeRecord) (chunkIntakeKey, error) {
@@ -158,7 +158,7 @@ func cloneChunkIntakeRecord(record ChunkIntakeRecord) ChunkIntakeRecord {
 func TestFakeChunkIntakeStoreSavesAndLoadsAtTheNextRevision(t *testing.T) {
 	store := newFakeChunkIntakeStore()
 	record := testHandoffRecord(t, 10)
-	if err := store.Save(context.Background(), record); err != nil {
+	if _, err := store.Save(context.Background(), record); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	loaded, ok, err := store.Load(context.Background(), 3, 9, 7)
@@ -175,7 +175,7 @@ func TestFakeChunkIntakeStoreSavesAndLoadsAtTheNextRevision(t *testing.T) {
 
 func TestFakeChunkIntakeStoreLoadsOnlyTheOwnedScope(t *testing.T) {
 	store := newFakeChunkIntakeStore()
-	if err := store.Save(context.Background(), testHandoffRecord(t, 10)); err != nil {
+	if _, err := store.Save(context.Background(), testHandoffRecord(t, 10)); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	for _, scope := range []struct {
@@ -198,18 +198,18 @@ func TestFakeChunkIntakeStoreLoadsOnlyTheOwnedScope(t *testing.T) {
 func TestFakeChunkIntakeStoreRejectsAStaleRevision(t *testing.T) {
 	store := newFakeChunkIntakeStore()
 	queued := completedRecord(t, 10)
-	if err := store.Save(context.Background(), queued); err != nil {
+	if _, err := store.Save(context.Background(), queued); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	stale, ok, err := store.Load(context.Background(), 3, 9, 7)
 	if err != nil || !ok {
 		t.Fatalf("Load() = ok %v, err %v", ok, err)
 	}
-	if err := store.Save(context.Background(), stale); err != nil {
+	if _, err := store.Save(context.Background(), stale); err != nil {
 		t.Fatalf("second Save() error = %v", err)
 	}
 
-	if err := store.Save(context.Background(), stale); !errors.Is(err, ErrChunkIntakeRevision) {
+	if _, err := store.Save(context.Background(), stale); !errors.Is(err, ErrChunkIntakeRevision) {
 		t.Fatalf("save of the stale revision error = %v, want ErrChunkIntakeRevision", err)
 	}
 	current, _, _ := store.Load(context.Background(), 3, 9, 7)
@@ -225,7 +225,7 @@ func TestFakeChunkIntakeStoreCreatesOnlyAtRevisionZero(t *testing.T) {
 	store := newFakeChunkIntakeStore()
 	record := testHandoffRecord(t, 10)
 	record.Version = 4
-	if err := store.Save(context.Background(), record); !errors.Is(err, ErrChunkIntakeRevision) {
+	if _, err := store.Save(context.Background(), record); !errors.Is(err, ErrChunkIntakeRevision) {
 		t.Fatalf("create at revision 4 error = %v, want ErrChunkIntakeRevision", err)
 	}
 	if _, ok, _ := store.Load(context.Background(), 3, 9, 7); ok {
@@ -235,7 +235,7 @@ func TestFakeChunkIntakeStoreCreatesOnlyAtRevisionZero(t *testing.T) {
 
 func TestFakeChunkIntakeStoreRollsBackAFailedTransaction(t *testing.T) {
 	store := newFakeChunkIntakeStore()
-	if err := store.Save(context.Background(), testHandoffRecord(t, 10)); err != nil {
+	if _, err := store.Save(context.Background(), testHandoffRecord(t, 10)); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	boom := errors.New("transaction aborted")
@@ -246,7 +246,7 @@ func TestFakeChunkIntakeStoreRollsBackAFailedTransaction(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := tx.Save(context.Background(), record); err != nil {
+		if _, err := tx.Save(context.Background(), record); err != nil {
 			return err
 		}
 
@@ -263,7 +263,7 @@ func TestFakeChunkIntakeStoreRollsBackAFailedTransaction(t *testing.T) {
 
 func TestFakeChunkIntakeStoreSerializesConcurrentSaves(t *testing.T) {
 	store := newFakeChunkIntakeStore()
-	if err := store.Save(context.Background(), testHandoffRecord(t, 10)); err != nil {
+	if _, err := store.Save(context.Background(), testHandoffRecord(t, 10)); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	// Load every contender before any Save so they all hold the same revision.
@@ -283,7 +283,8 @@ func TestFakeChunkIntakeStoreSerializesConcurrentSaves(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			errs <- store.Save(context.Background(), record)
+			_, saveErr := store.Save(context.Background(), record)
+			errs <- saveErr
 		}()
 	}
 	close(start)
@@ -303,5 +304,31 @@ func TestFakeChunkIntakeStoreSerializesConcurrentSaves(t *testing.T) {
 	}
 	if winners != 1 || conflicts != 7 {
 		t.Fatalf("concurrent saves: %d winners, %d conflicts; want 1 and 7", winners, conflicts)
+	}
+}
+
+func TestChunkIntakeStoreSaveReturnsTheStoredRevision(t *testing.T) {
+	store := newFakeChunkIntakeStore()
+	ctx := context.Background()
+	record := testHandoffRecord(t, 10)
+
+	created, err := store.Save(ctx, record)
+	if err != nil {
+		t.Fatalf("first Save() error = %v", err)
+	}
+	if created.Version != 1 {
+		t.Fatalf("created revision = %d, want 1", created.Version)
+	}
+
+	updated, err := store.Save(ctx, created)
+	if err != nil {
+		t.Fatalf("second Save() error = %v", err)
+	}
+	if updated.Version != 2 {
+		t.Fatalf("updated revision = %d, want 2", updated.Version)
+	}
+	// The returned record must be usable directly for the next transition.
+	if _, err := store.Save(ctx, updated); err != nil {
+		t.Fatalf("chained Save() error = %v", err)
 	}
 }

@@ -254,7 +254,9 @@ func (f fakeChunkIntakeStore) Load(context.Context, int64, int64, int64) (upload
 	return f.record, f.found, f.err
 }
 
-func (fakeChunkIntakeStore) Save(context.Context, uploads.ChunkIntakeRecord) error { return nil }
+func (fakeChunkIntakeStore) Save(_ context.Context, record uploads.ChunkIntakeRecord) (uploads.ChunkIntakeRecord, error) {
+	return record, nil
+}
 
 var (
 	_ cloudfiles.ChunkReservationResolver = fakeChunkReservations{}

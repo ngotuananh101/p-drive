@@ -102,16 +102,14 @@ func (w *ChunkUploadWorker) Run(ctx context.Context) (bool, error) {
 		// The queued view is stale: another worker already claimed the intake.
 		return false, nil
 	}
-	if err := w.Queue.Save(ctx, claimed); err != nil {
+	claimed, err = w.Queue.Save(ctx, claimed)
+	if err != nil {
 		if errors.Is(err, uploads.ErrChunkIntakeRevision) {
 			return false, nil
 		}
 
 		return false, err
 	}
-	// The store increments the stored revision on a successful save; the local
-	// record must carry the same revision for the terminal save below.
-	claimed.Version++
 
 	return true, w.transfer(ctx, claimed)
 }
@@ -207,7 +205,9 @@ func (w *ChunkUploadWorker) save(ctx context.Context, record uploads.ChunkIntake
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chunkUploadSaveTimeout)
 	defer cancel()
 
-	return w.Queue.Save(saveCtx, record)
+	_, err := w.Queue.Save(saveCtx, record)
+
+	return err
 }
 
 func (w *ChunkUploadWorker) now(ctx context.Context) time.Time {

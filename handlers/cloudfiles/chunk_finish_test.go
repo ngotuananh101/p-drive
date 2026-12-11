@@ -139,30 +139,30 @@ func (s *fakeChunkFinishStore) Load(_ context.Context, userID, connectionID, res
 	return cloneChunkFinishRecord(record), true, nil
 }
 
-func (s *fakeChunkFinishStore) Save(_ context.Context, record uploads.ChunkIntakeRecord) error {
+func (s *fakeChunkFinishStore) Save(_ context.Context, record uploads.ChunkIntakeRecord) (uploads.ChunkIntakeRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.saves++
 	if s.conflicts > 0 {
 		s.conflicts--
 
-		return uploads.ErrChunkIntakeRevision
+		return uploads.ChunkIntakeRecord{}, uploads.ErrChunkIntakeRevision
 	}
 	if s.saveErr != nil {
-		return s.saveErr
+		return uploads.ChunkIntakeRecord{}, s.saveErr
 	}
 	stored, ok := s.records[record.Snapshot.ReservationID]
 	switch {
 	case ok && stored.Version != record.Version:
-		return uploads.ErrChunkIntakeRevision
+		return uploads.ChunkIntakeRecord{}, uploads.ErrChunkIntakeRevision
 	case !ok && record.Version != 0:
-		return uploads.ErrChunkIntakeRevision
+		return uploads.ChunkIntakeRecord{}, uploads.ErrChunkIntakeRevision
 	}
 	saved := cloneChunkFinishRecord(record)
 	saved.Version = record.Version + 1
 	s.records[record.Snapshot.ReservationID] = saved
 
-	return nil
+	return cloneChunkFinishRecord(saved), nil
 }
 
 func (s *fakeChunkFinishStore) record(reservationID int64) uploads.ChunkIntakeRecord {
