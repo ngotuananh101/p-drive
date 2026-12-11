@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -28,7 +27,7 @@ func TestNewChunkReaderPinsTokenAndSize(t *testing.T) {
 	}{
 		{name: "negative size", spool: spool, id: id, size: -1, want: ErrInvalidChunk},
 		{name: "traversal token", spool: spool, id: "../" + id, size: 1, want: ErrInvalidChunk},
-		{name: "uppercase token", spool: spool, id: strings.ToUpper(id), size: 1, want: ErrInvalidChunk},
+		{name: "non-hex token", spool: spool, id: "G" + id[1:], size: 1, want: ErrInvalidChunk},
 		{name: "empty token", spool: spool, size: 1, want: ErrInvalidChunk},
 		{name: "nil spool", id: id, size: 1, want: ErrChunkStorage},
 		{name: "cancelled context", ctx: cancelled, spool: spool, id: id, size: 1, want: context.Canceled},
@@ -365,7 +364,7 @@ func TestChunkReaderHonorsContextAndClose(t *testing.T) {
 func TestChunkReaderRejectsTraversalAndSymlinkedSpoolPaths(t *testing.T) {
 	spool := newTestChunkSpool(t)
 	id := mustUploadID(t)
-	for _, token := range []string{"../" + id, id + "/0", strings.ToUpper(id)} {
+	for _, token := range []string{"../" + id, id + "/0", "G" + id[1:]} {
 		reader, err := NewChunkReader(context.Background(), spool, token, 4)
 		if reader != nil {
 			reader.Close()
