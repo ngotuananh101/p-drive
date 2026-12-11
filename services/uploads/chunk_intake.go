@@ -97,16 +97,24 @@ func NewChunkIntakeSnapshot(reservation Reservation, spoolToken string, startedA
 	}, nil
 }
 
-// ValidateExpiry reports whether the pinned deadline is exactly the intake
-// ceiling measured from the reservation start. A snapshot restored from storage
-// is checked rather than trusted: a drifted deadline would silently cut short
-// or extend the window that holds abandoned chunks.
+// ValidateExpiry reports whether the pinned deadline stays inside the intake
+// envelope anchored to the reservation start: later than the start and never
+// later than the ChunkIntakeTTL ceiling. The migration permits any earlier
+// deadline, so a stored row that drifted earlier is still loadable; only a
+// deadline at or before the start or beyond the ceiling fails closed. A
+// restored snapshot is checked rather than trusted, because a longer deadline
+// would silently extend the window that holds abandoned chunks.
 func (s ChunkIntakeSnapshot) ValidateExpiry() error {
 	if s.StartedAt.IsZero() {
 		return invalidChunkIntake("intake start time is required")
 	}
-	if !s.ExpiresAt.Equal(s.StartedAt.Add(ChunkIntakeTTL)) {
-		return invalidChunkIntake("intake deadline is not the 24 hour ceiling from the start")
+	// The table's check (expires_at > started_at) keeps this branch
+	// unreachable for stored rows; it still guards a hand-built snapshot.
+	if !s.ExpiresAt.After(s.StartedAt) {
+		return invalidChunkIntake("intake deadline is not after the start")
+	}
+	if s.ExpiresAt.After(s.StartedAt.Add(ChunkIntakeTTL)) {
+		return invalidChunkIntake("intake deadline is beyond the 24 hour ceiling from the start")
 	}
 
 	return nil

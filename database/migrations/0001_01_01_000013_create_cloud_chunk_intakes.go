@@ -15,7 +15,9 @@ import (
 // the row creation time: a retried or recreated row must never shift the
 // window that holds abandoned chunks. created_at stays for audit only. The
 // deadline checks allow the exact ceiling and any earlier deadline, never a
-// longer one.
+// longer one; the domain validator in services/uploads enforces the same
+// envelope, so a row that drifted earlier stays loadable and a row beyond the
+// ceiling fails closed at Load instead of poisoning the queue.
 //
 // status is the domain state machine: receiving accepts chunks and is the only
 // status that expires; queued, transferring, and unconfirmed retain chunks

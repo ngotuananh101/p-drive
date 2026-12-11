@@ -99,7 +99,12 @@ func TestChunkIntakeSnapshotExpiryIsAnchoredToTheStart(t *testing.T) {
 		wantErr   bool
 	}{
 		{name: "exact 24 hour ceiling", startedAt: startedAt, expiresAt: startedAt.Add(ChunkIntakeTTL)},
-		{name: "shorter window", startedAt: startedAt, expiresAt: startedAt.Add(10 * time.Minute), wantErr: true},
+		// The migration allows any earlier deadline, so a drift earlier must
+		// load instead of failing the queue scan forever.
+		{name: "earlier deadline", startedAt: startedAt, expiresAt: startedAt.Add(10 * time.Minute)},
+		{name: "one second before the ceiling", startedAt: startedAt, expiresAt: startedAt.Add(ChunkIntakeTTL - time.Second)},
+		{name: "deadline at the start", startedAt: startedAt, expiresAt: startedAt, wantErr: true},
+		{name: "deadline before the start", startedAt: startedAt, expiresAt: startedAt.Add(-time.Second), wantErr: true},
 		{name: "longer window", startedAt: startedAt, expiresAt: startedAt.Add(ChunkIntakeTTL + time.Second), wantErr: true},
 		{name: "deadline from an earlier start", startedAt: startedAt.Add(-time.Hour), expiresAt: startedAt.Add(ChunkIntakeTTL), wantErr: true},
 		{name: "missing start", expiresAt: startedAt.Add(ChunkIntakeTTL), wantErr: true},

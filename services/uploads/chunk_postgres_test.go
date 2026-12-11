@@ -254,14 +254,15 @@ func TestChunkIntakeRecordRebuildsHandoffAndClaim(t *testing.T) {
 	}
 }
 
-func TestChunkIntakeRowRejectsADeadlineNotAnchoredToTheStart(t *testing.T) {
+func TestChunkIntakeRowRejectsADeadlineOutsideTheIntakeEnvelope(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		startedAt time.Time
 		expiresAt time.Time
 	}{
-		{name: "deadline before the ceiling", startedAt: chunkPGNow, expiresAt: chunkPGNow.Add(time.Hour)},
 		{name: "deadline after the ceiling", startedAt: chunkPGNow, expiresAt: chunkPGNow.Add(ChunkIntakeTTL + time.Second)},
+		{name: "deadline at the start", startedAt: chunkPGNow, expiresAt: chunkPGNow},
+		{name: "deadline before the start", startedAt: chunkPGNow, expiresAt: chunkPGNow.Add(-time.Second)},
 		{name: "missing start", expiresAt: chunkPGNow.Add(ChunkIntakeTTL)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -272,6 +273,29 @@ func TestChunkIntakeRowRejectsADeadlineNotAnchoredToTheStart(t *testing.T) {
 				t.Fatalf("record() error = %v, want ErrInvalidChunkIntake", err)
 			}
 		})
+	}
+}
+
+// TestChunkIntakeRowToleratesADriftedEarlierDeadline pins the queue-scan
+// recovery: NextQueued decodes every candidate row through record(), so a row
+// whose deadline drifted earlier than started_at+ChunkIntakeTTL must still
+// decode. Rejecting it would poison the whole queue forever.
+func TestChunkIntakeRowToleratesADriftedEarlierDeadline(t *testing.T) {
+	row := pgChunkIntakeRow()
+	row.Status = string(ChunkIntakeQueued)
+	row.QueuedAt = &chunkPGNow
+	row.LeaseOwner, row.LeaseExpiresAt = "", nil
+	row.ExpiresAt = row.StartedAt.Add(time.Hour)
+
+	record, err := row.record()
+	if err != nil {
+		t.Fatalf("record() error = %v, want a drifted earlier deadline to load", err)
+	}
+	if !record.Snapshot.ExpiresAt.Equal(chunkPGNow.Add(time.Hour)) {
+		t.Fatalf("loaded deadline = %v, want the drifted earlier %v", record.Snapshot.ExpiresAt, chunkPGNow.Add(time.Hour))
+	}
+	if record.Status != ChunkIntakeQueued || !record.Snapshot.StartedAt.Equal(chunkPGNow) {
+		t.Fatalf("loaded record = %+v", record.ChunkIntake)
 	}
 }
 
