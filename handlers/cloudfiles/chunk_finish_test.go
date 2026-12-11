@@ -45,7 +45,9 @@ func newChunkFinishReservation(t *testing.T, sizeBytes int64) ChunkReservation {
 			Name: "file.bin", DestinationRef: "folder/file.bin", SizeBytes: sizeBytes,
 			Status: uploads.StatusPending, ExpiresAt: chunkFinishNow.Add(time.Hour),
 		},
-		Token: token,
+		Token:           token,
+		IntakeStatus:    uploads.ChunkIntakeReceiving,
+		IntakeExpiresAt: chunkFinishNow.Add(uploads.ChunkIntakeTTL),
 	}
 }
 
@@ -358,12 +360,34 @@ func TestChunkFinishRefusesClaimedAndTerminalStates(t *testing.T) {
 
 func TestChunkFinishExpiresReceivingIntake(t *testing.T) {
 	reservation := newChunkFinishReservation(t, 10)
+	reservation.IntakeExpiresAt = chunkFinishNow.Add(-time.Minute)
 	record := newChunkIntakeRecord(t, reservation, chunkFinishNow.Add(-25*time.Hour))
 	client := newChunkFinishTestClient(t, newFakeChunkFinishStore(record), chunkFinishReservations(reservation))
 
 	code, status := chunkFinishFailure(t, client.PostJSON(chunkFinishPath, map[string]any{}))
 	if code != "expired" || status != http.StatusGone {
 		t.Fatalf("failure = %s/%d, want expired/410", code, status)
+	}
+}
+
+func TestChunkFinishIgnoresTheReservationWindow(t *testing.T) {
+	reservation := newChunkFinishReservation(t, 10)
+	// The expiry sweep demotes the reservation row after its short window while
+	// the pinned intake is still receiving.
+	reservation.Status = uploads.StatusExpired
+	reservation.ExpiresAt = chunkFinishNow.Add(-time.Hour)
+	store := newFakeChunkFinishStore(stagedChunkRecord(t, reservation, 1))
+	client := newChunkFinishTestClient(t, store, chunkFinishReservations(reservation))
+
+	response := client.PostJSON(chunkFinishPath, map[string]any{})
+	if response.Status != http.StatusOK {
+		t.Fatalf("finish status = %d body = %s, want a live intake to hand off", response.Status, response.Body)
+	}
+	if body := decodeUploadBody(t, response); body["status"] != "queued" {
+		t.Fatalf("finish body = %s", response.Body)
+	}
+	if stored := store.record(reservation.ID); stored.Status != uploads.ChunkIntakeQueued {
+		t.Fatalf("stored record = %+v", stored)
 	}
 }
 

@@ -86,7 +86,7 @@ func (h *ChunkFinish) Finish(r *web.Request) *web.Response {
 			}
 			switch record.Status {
 			case uploads.ChunkIntakeReceiving:
-				if err := chunkIntakeReservationError(reservation, now); err != nil {
+				if err := chunkIntakeReservationError(reservation); err != nil {
 					return chunkIntakeFailure(err), nil
 				}
 			case uploads.ChunkIntakeQueued:
@@ -187,19 +187,16 @@ func (h *ChunkFinish) authorize(r *web.Request) (ChunkReservation, *web.Response
 }
 
 // chunkIntakeReservationError requires a receiving intake's reservation to still
-// be pending and live. A queued handoff no longer depends on the reservation
-// window.
-func chunkIntakeReservationError(reservation ChunkReservation, now time.Time) error {
+// permit the handoff. The reservation's own short window and its time-based
+// expiry demotion are deliberately not consulted: the stored intake record's
+// pinned 24 hour deadline (checked by FinishIntake) is what bounds receiving and
+// the handoff. Only a non-time terminal action on the reservation stops it.
+func chunkIntakeReservationError(reservation ChunkReservation) error {
 	switch reservation.Status {
 	case uploads.StatusCompleted:
 		return uploads.ErrReservationCompleted
 	case uploads.StatusAborted:
 		return uploads.ErrReservationAborted
-	case uploads.StatusExpired:
-		return uploads.ErrReservationExpired
-	}
-	if !reservation.Live(now) {
-		return uploads.ErrReservationExpired
 	}
 
 	return nil

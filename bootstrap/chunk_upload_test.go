@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
@@ -133,10 +134,16 @@ func TestChunkUploadWiringMountsEverySeamWhenEnabled(t *testing.T) {
 
 func TestChunkReservationsResolvePinnedToken(t *testing.T) {
 	token := "0123456789abcdef0123456789abcdef"
+	deadline := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 	reservation := uploads.Reservation{ID: 7, UserID: 42, ConnectionID: 3, Transport: uploads.TransportProxy}
 	store := fakeChunkIntakeStore{
-		record: uploads.ChunkIntakeRecord{Snapshot: uploads.ChunkIntakeSnapshot{SpoolToken: token}},
-		found:  true,
+		record: uploads.ChunkIntakeRecord{
+			ChunkIntake: uploads.ChunkIntake{
+				Snapshot: uploads.ChunkIntakeSnapshot{SpoolToken: token, ExpiresAt: deadline},
+				Status:   uploads.ChunkIntakeReceiving,
+			},
+		},
+		found: true,
 	}
 	reader := chunkReservations{reservations: fakeChunkReservationState{reservation: reservation}, store: store}
 
@@ -146,6 +153,12 @@ func TestChunkReservationsResolvePinnedToken(t *testing.T) {
 	}
 	if got.ID != 7 || got.Token != token {
 		t.Fatalf("ResolveChunk = %+v, want reservation 7 with the pinned token", got)
+	}
+	if !got.IntakeExpiresAt.Equal(deadline) {
+		t.Fatalf("intake deadline = %v, want the pinned %v", got.IntakeExpiresAt, deadline)
+	}
+	if got.IntakeStatus != uploads.ChunkIntakeReceiving {
+		t.Fatalf("intake status = %q, want receiving", got.IntakeStatus)
 	}
 }
 

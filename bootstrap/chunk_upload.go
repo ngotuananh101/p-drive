@@ -198,5 +198,10 @@ func (r chunkReservations) ResolveChunk(ctx context.Context, userID, connectionI
 		return cloudfiles.ChunkReservation{}, uploads.ErrReservationNotFound
 	}
 
-	return cloudfiles.ChunkReservation{Reservation: reservation, Token: record.Snapshot.SpoolToken}, nil
+	return cloudfiles.ChunkReservation{
+		Reservation:     reservation,
+		Token:           record.Snapshot.SpoolToken,
+		IntakeExpiresAt: record.Snapshot.ExpiresAt,
+		IntakeStatus:    record.Status,
+	}, nil
 }

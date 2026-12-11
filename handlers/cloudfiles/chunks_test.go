@@ -92,12 +92,16 @@ func newTestChunkReservation(t *testing.T, sizeBytes int64) ChunkReservation {
 		t.Fatal(err)
 	}
 
+	now := time.Now()
+
 	return ChunkReservation{
 		Reservation: uploads.Reservation{
 			ID: 7, UserID: 7, ConnectionID: 42, Transport: uploads.TransportProxy,
-			Status: uploads.StatusPending, SizeBytes: sizeBytes, ExpiresAt: time.Now().Add(time.Hour),
+			Status: uploads.StatusPending, SizeBytes: sizeBytes, ExpiresAt: now.Add(time.Hour),
 		},
-		Token: token,
+		Token:           token,
+		IntakeStatus:    uploads.ChunkIntakeReceiving,
+		IntakeExpiresAt: now.Add(uploads.ChunkIntakeTTL),
 	}
 }
 
@@ -358,12 +362,16 @@ func TestChunkIngressRejectsForeignOrInactiveReservationsBeforeReading(t *testin
 			wantStatus: http.StatusConflict, wantCode: "aborted",
 		},
 		{
-			name: "expired status", adjust: func(r *ChunkReservation) { r.Status = uploads.StatusExpired },
+			name: "expired intake deadline", adjust: func(r *ChunkReservation) { r.IntakeExpiresAt = time.Now().Add(-time.Minute) },
 			wantStatus: http.StatusGone, wantCode: "expired",
 		},
 		{
-			name: "expired by time", adjust: func(r *ChunkReservation) { r.ExpiresAt = time.Now().Add(-time.Minute) },
-			wantStatus: http.StatusGone, wantCode: "expired",
+			name: "queued intake", adjust: func(r *ChunkReservation) { r.IntakeStatus = uploads.ChunkIntakeQueued },
+			wantStatus: http.StatusConflict, wantCode: "state_conflict",
+		},
+		{
+			name: "verified intake", adjust: func(r *ChunkReservation) { r.IntakeStatus = uploads.ChunkIntakeVerified },
+			wantStatus: http.StatusConflict, wantCode: "state_conflict",
 		},
 		{
 			name: "missing spool token", adjust: func(r *ChunkReservation) { r.Token = "" },
@@ -397,6 +405,46 @@ func TestChunkIngressRejectsForeignOrInactiveReservationsBeforeReading(t *testin
 				t.Fatalf("resolver calls = %d, want 1", got)
 			}
 			assertChunkNotStaged(t, spool, reservation.Token, 0)
+		})
+	}
+}
+
+func TestChunkIngressAcceptsChunksAfterTheReservationExpiry(t *testing.T) {
+	data := []byte("hello chunk")
+	for _, tt := range []struct {
+		name   string
+		adjust func(*ChunkReservation)
+	}{
+		{
+			// A slow file outlives the short reservation window; the pinned
+			// intake deadline is what bounds staging.
+			name:   "reservation window passed",
+			adjust: func(r *ChunkReservation) { r.ExpiresAt = time.Now().Add(-time.Minute) },
+		},
+		{
+			// The expiry sweep demotes the reservation row to expired after the
+			// window; that must not cut off a live receiving intake.
+			name: "reservation demoted to expired",
+			adjust: func(r *ChunkReservation) {
+				r.Status = uploads.StatusExpired
+				r.ExpiresAt = time.Now().Add(-time.Hour)
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reservation := newTestChunkReservation(t, int64(len(data)))
+			tt.adjust(&reservation)
+			ingress, _, spool := newChunkTestIngress(t, reservation, nil)
+			useFakeChunkReadDeadline(ingress)
+			client := newChunkTestClient(t, ingress)
+
+			response := client.Do(chunkBodyRequest(t, chunkTestPath, data))
+			if response.Status != http.StatusCreated {
+				t.Fatalf("status = %d body = %s, want a live intake to accept the chunk", response.Status, response.Body)
+			}
+			if got := openChunk(t, spool, reservation, 0); !bytes.Equal(got, data) {
+				t.Fatalf("staged chunk = %q, want %q", got, data)
+			}
 		})
 	}
 }

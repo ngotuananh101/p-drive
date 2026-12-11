@@ -44,14 +44,22 @@ var (
 	errChunkStorageUnavailable = errors.New("chunk storage is unavailable")
 )
 
-// ChunkReservation is the owned, live proxy reservation that authorizes one
-// chunk. The resolver scopes the lookup to the authenticated user; the ingress
-// also checks the returned owner, connection, reservation, transport, status,
-// and expiry before reading any body.
+// ChunkReservation is the owned proxy reservation and its pinned chunk intake
+// that authorize one chunk. The resolver scopes the lookup to the authenticated
+// user; the ingress also checks the returned owner, connection, reservation,
+// transport, intake status, and pinned intake deadline before reading any body.
+// The reservation's own expiry is not consulted: a file may take longer than
+// that short window, and the intake deadline is what bounds staging.
 type ChunkReservation struct {
 	uploads.Reservation
 	// Token is the opaque private spool token for this upload.
 	Token string
+	// IntakeExpiresAt is the pinned chunk intake deadline (reservation start
+	// plus ChunkIntakeTTL), not the reservation expiry.
+	IntakeExpiresAt time.Time
+	// IntakeStatus is the durable chunk intake status. Only receiving intake
+	// still accepts chunks.
+	IntakeStatus uploads.ChunkIntakeStatus
 }
 
 // ChunkReservationResolver resolves one chunk reservation for an authenticated
@@ -230,16 +238,23 @@ func (h *ChunkIngress) validateReservation(ctx context.Context, reservation Chun
 	if reservation.Transport != uploads.TransportProxy {
 		return uploads.ErrUnsupportedTransport
 	}
+	// The reservation expiry and its time-based demotion are deliberately not
+	// consulted here: the expiry sweep demotes a proxy reservation row while
+	// its pinned intake is still receiving. Only a non-time terminal action on
+	// the reservation stops chunks, and the intake status covers the intake.
 	switch reservation.Status {
 	case uploads.StatusCompleted:
 		return uploads.ErrReservationCompleted
 	case uploads.StatusAborted:
 		return uploads.ErrReservationAborted
-	case uploads.StatusExpired:
-		return uploads.ErrReservationExpired
 	}
-	if !reservation.Live(h.now(ctx)) {
-		return uploads.ErrReservationExpired
+	if reservation.IntakeStatus != uploads.ChunkIntakeReceiving {
+		return uploads.ErrChunkIntakeState
+	}
+	// A zero deadline fails closed: without a pinned intake anchor the ingress
+	// cannot bound staging.
+	if reservation.IntakeExpiresAt.IsZero() || !reservation.IntakeExpiresAt.After(h.now(ctx)) {
+		return uploads.ErrChunkIntakeExpired
 	}
 
 	return nil
@@ -366,8 +381,10 @@ func chunkFailureCode(err error) (string, int) {
 		return "inactive", http.StatusConflict
 	case errors.Is(err, uploads.ErrUnsupportedTransport):
 		return "unsupported_transport", http.StatusUnprocessableEntity
-	case errors.Is(err, uploads.ErrReservationExpired):
+	case errors.Is(err, uploads.ErrReservationExpired), errors.Is(err, uploads.ErrChunkIntakeExpired):
 		return "expired", http.StatusGone
+	case errors.Is(err, uploads.ErrChunkIntakeState):
+		return "state_conflict", http.StatusConflict
 	case errors.Is(err, uploads.ErrReservationCompleted):
 		return "completed", http.StatusConflict
 	case errors.Is(err, uploads.ErrReservationAborted):
