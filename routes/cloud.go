@@ -22,10 +22,21 @@ var uploadTransports cloudfiles.UploadTransportProvider
 // not mounted until those are wired.
 var chunkIngress *cloudfiles.ChunkIngress
 
+// chunkFinish is the integration seam for the durable chunk intake store and
+// reservation reader. It stays nil in this slice, so the finish and status
+// routes are not mounted until those are wired.
+var chunkFinish *cloudfiles.ChunkFinish
+
 // UseChunkIngress enables the inactive chunk ingress route. Integration must
 // call it before routes are registered.
 func UseChunkIngress(ingress *cloudfiles.ChunkIngress) {
 	chunkIngress = ingress
+}
+
+// UseChunkFinish enables the inactive chunk finish and status routes.
+// Integration must call it before routes are registered.
+func UseChunkFinish(finish *cloudfiles.ChunkFinish) {
+	chunkFinish = finish
 }
 
 // UseUploadTransports enables the upload routes. Integration must call it before
@@ -61,6 +72,18 @@ func cloudRoutes(route *routing.Router) {
 	clouds.Post("/clouds/{connection}/trash/{item}/restore-tree", cloudfiles.QueueFolderRestore).Name("clouds.trash.restore-tree")
 	registerUploadRoutes(clouds)
 	registerChunkIngress(clouds)
+	registerChunkFinish(clouds)
+}
+
+func registerChunkFinish(clouds *routing.Router) {
+	if chunkFinish == nil {
+		return
+	}
+	clouds.Get("/clouds/{connection}/items/uploads/{upload}/chunks", chunkFinish.Status).
+		Name("clouds.items.uploads.chunks.status")
+	clouds.Post("/clouds/{connection}/items/uploads/{upload}/chunks/finish", chunkFinish.Finish).
+		Limits(web.Limits{Body: 1 << 10}).
+		Name("clouds.items.uploads.chunks.finish")
 }
 
 func registerChunkIngress(clouds *routing.Router) {
